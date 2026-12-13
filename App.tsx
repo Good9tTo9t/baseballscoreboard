@@ -2,11 +2,10 @@
 
 import React, { useReducer, useEffect, useRef, useState } from 'react';
 import { GameState, ActionType, Player } from './types';
-import { INITIAL_STATE } from './constants';
-import { ScoreboardDisplay } from './components/ScoreboardDisplay';
+import { INITIAL_STATE, sanitizeGameState } from './constants';
+import { ScoreboardDisplay, type ObsCardType } from './components/ScoreboardDisplay';
 import { ScoreboardControls } from './components/ScoreboardControls';
-import { ScoreboardControlsV2 } from './components/ScoreboardControlsV2';
-import { MonitorPlay, Maximize, Minimize, Keyboard, Settings, ExternalLink, RotateCcw, BookOpen, Plus, Minus, Menu, X, Smartphone, Sliders, Tv } from 'lucide-react';
+import { MonitorPlay, Maximize, Minimize, Keyboard, Settings, ExternalLink, RotateCcw, BookOpen, Plus, Minus, Menu, X, Smartphone, Sliders, Tv, Link2 } from 'lucide-react';
 import { useShortcuts, DEFAULT_SHORTCUTS, ShortcutMap } from './hooks/useShortcuts';
 import { ShortcutSettingsModal } from './components/ShortcutSettingsModal';
 import { UserGuideModal } from './components/UserGuideModal';
@@ -16,7 +15,11 @@ import { RemoteSyncModal } from './components/RemoteSyncModal';
 import { ObsOverlayModal } from './components/ObsOverlayModal';
 import { MobileRemoteView } from './components/MobileRemoteView';
 import { usePeerSync } from './hooks/usePeerSync';
+import { useScoresheetSync } from './hooks/useScoresheetSync';
+import { ScoresheetSyncModal } from './components/ScoresheetSyncModal';
+import { extractScoresheetGameId } from './utils/scoresheetSync';
 import { decodeMatchData } from './utils/matchCodec';
+import { RunnerResolutionModal, needsRunnerPrompt } from './components/RunnerResolutionModal';
 
 import { reducer } from './reducer';
 
@@ -31,27 +34,57 @@ const generateRoomCode = () => {
 
 const getInitialState = (init: GameState): GameState => {
   try {
-    // 1. Check if URL contains embedded match / roster data (e.g. exported OBS card URLs)
+    // 1. Check URL parameters first
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
       const dataParam = urlParams.get('d') || urlParams.get('data');
       if (dataParam) {
         const decoded = decodeMatchData(dataParam, init);
-        return {
+        return sanitizeGameState({
           ...decoded,
           animation: null,
-        };
+        }, init);
+      }
+
+      // Remote / OBS clients sync exclusively from Host via usePeerSync (never load stale local game from localStorage)
+      const mode = urlParams.get('mode');
+      const isRemoteOrObs =
+        mode === 'remote' ||
+        mode === 'controller' ||
+        mode === 'obs' ||
+        mode === 'overlay' ||
+        urlParams.get('transparent') === '1' ||
+        urlParams.get('transparent') === 'true' ||
+        Boolean(urlParams.get('room'));
+      if (isRemoteOrObs) {
+        return init;
       }
     }
 
-    // 2. Check localStorage
+    // 2. Check localStorage (Host and local Display window only)
     const savedState = localStorage.getItem('scoreboard_state');
+    const savedOriginalModeRaw = localStorage.getItem('scoreboard_original_baseball_mode');
+    const savedOriginalMode = savedOriginalModeRaw ? Boolean(JSON.parse(savedOriginalModeRaw)) : undefined;
     if (savedState) {
       const parsed = JSON.parse(savedState);
-      return {
+      return sanitizeGameState({
         ...init,
         ...parsed,
+        meta: {
+          ...init.meta,
+          ...(parsed.meta || {}),
+          originalBaseballMode: parsed.meta?.originalBaseballMode ?? savedOriginalMode ?? init.meta.originalBaseballMode ?? false,
+        },
         animation: null, // Clear any animation on start
+      }, init);
+    }
+    if (savedOriginalMode !== undefined) {
+      return {
+        ...init,
+        meta: {
+          ...init.meta,
+          originalBaseballMode: savedOriginalMode,
+        },
       };
     }
   } catch (e) {
@@ -70,6 +103,7 @@ export const App: React.FC = () => {
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isGameRecordModalOpen, setIsGameRecordModalOpen] = useState(false);
+  const [pendingRunnerAction, setPendingRunnerAction] = useState<ActionType | null>(null);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(DEFAULT_SHORTCUTS);
   const [consoleLanguage, setConsoleLanguage] = useState<'en' | 'zh' | 'ja'>(() => {
     try {
@@ -128,14 +162,6 @@ export const App: React.FC = () => {
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
   const [showIosTip, setShowIosTip] = useState(false);
   const [isPortrait, setIsPortrait] = useState(() => typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false);
-  const [useBetaControls, setUseBetaControls] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('scoreboard_beta_controls');
-      return saved ? JSON.parse(saved) : false;
-    } catch {
-      return false;
-    }
-  });
 
   useEffect(() => {
     const handleOrientation = () => {
@@ -156,12 +182,12 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const handleToggleBetaControls = (val: boolean) => {
-    setUseBetaControls(val);
+  const handleToggleOriginalBaseballMode = (val: boolean) => {
+    handleDispatch({ type: 'UPDATE_META', field: 'originalBaseballMode', value: val });
     try {
-      localStorage.setItem('scoreboard_beta_controls', JSON.stringify(val));
+      localStorage.setItem('scoreboard_original_baseball_mode', JSON.stringify(val));
     } catch (e) {
-      console.error("Failed to save beta controls setting", e);
+      console.error("Failed to save original baseball mode setting", e);
     }
   };
 
@@ -178,7 +204,7 @@ export const App: React.FC = () => {
     return mode === 'obs' || mode === 'overlay' || urlParams.get('transparent') === '1' || urlParams.get('transparent') === 'true';
   });
 
-  const [obsLayoutParam] = useState<GameState['displayMode'] | null>(() => {
+  const [obsCardParam] = useState<ObsCardType | null>(() => {
     if (typeof window === 'undefined') return null;
     const urlParams = new URLSearchParams(window.location.search);
     const card = (urlParams.get('card') || urlParams.get('layout') || '').toLowerCase();
@@ -186,8 +212,16 @@ export const App: React.FC = () => {
     if (card === 'lineup') return 'lineup';
     if (card === 'rhe' || card === 'box' || card === 'inning') return 'rhe';
     if (card === 'default' || card === 'classic') return 'default';
+    if (card === 'batter-ab' || card === 'batterab') return 'batter-ab';
+    if (card === 'batter-stats' || card === 'batterstats') return 'batter-stats';
+    if (card === 'pitcher-stats' || card === 'pitcherstats') return 'pitcher-stats';
     return null;
   });
+
+  const obsLayoutParam: GameState['displayMode'] | null =
+    obsCardParam === 'batter-ab' || obsCardParam === 'batter-stats' || obsCardParam === 'pitcher-stats'
+      ? 'broadcast'
+      : obsCardParam;
 
   const [isObsModalOpen, setIsObsModalOpen] = useState(false);
 
@@ -249,43 +283,7 @@ export const App: React.FC = () => {
     },
     onRemoteStateUpdate: (remoteState, remoteLang) => {
       if (!remoteState) return;
-      // In OBS overlay mode or display projection mode, always apply incoming state immediately
-      if (!isObsMode && !isDisplayMode) {
-        // On remote controller, prevent redundant re-renders only when local optimistic state already matches
-        const curr = stateRef.current;
-        if (curr &&
-            curr.balls === remoteState.balls &&
-            curr.strikes === remoteState.strikes &&
-            curr.outs === remoteState.outs &&
-            curr.inning === remoteState.inning &&
-            curr.isTop === remoteState.isTop &&
-            curr.awayTeam.score === remoteState.awayTeam.score &&
-            curr.homeTeam.score === remoteState.homeTeam.score &&
-            curr.awayTeam.hits === remoteState.awayTeam.hits &&
-            curr.homeTeam.hits === remoteState.homeTeam.hits &&
-            curr.awayTeam.errors === remoteState.awayTeam.errors &&
-            curr.homeTeam.errors === remoteState.homeTeam.errors &&
-            curr.bases[0] === remoteState.bases[0] &&
-            curr.bases[1] === remoteState.bases[1] &&
-            curr.bases[2] === remoteState.bases[2] &&
-            curr.awayTeam.currentBatterIndex === remoteState.awayTeam.currentBatterIndex &&
-            curr.homeTeam.currentBatterIndex === remoteState.homeTeam.currentBatterIndex &&
-            curr.displayMode === remoteState.displayMode &&
-            curr.meta?.settingsVersion === remoteState.meta?.settingsVersion &&
-            curr.meta?.broadcastVisible === remoteState.meta?.broadcastVisible &&
-            curr.meta?.broadcastAnimKey === remoteState.meta?.broadcastAnimKey &&
-            curr.meta?.broadcastScale === remoteState.meta?.broadcastScale &&
-            curr.meta?.broadcastWidth === remoteState.meta?.broadcastWidth &&
-            curr.meta?.broadcastMarginX === remoteState.meta?.broadcastMarginX &&
-            curr.meta?.broadcastMarginY === remoteState.meta?.broadcastMarginY &&
-            curr.isAdjustmentMode === remoteState.isAdjustmentMode &&
-            curr.meta?.broadcastShowGameClock === remoteState.meta?.broadcastShowGameClock &&
-            JSON.stringify(curr.gameClock) === JSON.stringify(remoteState.gameClock)
-        ) {
-          if (remoteLang && remoteLang !== scoreboardLanguage) setScoreboardLanguage(remoteLang);
-          return;
-        }
-      }
+      // Always apply authoritative state from Host (never skip on partial field matches, which drops pitchCount/lineup/playByPlay/timer updates)
       dispatch({ type: 'REPLACE_STATE', state: remoteState });
       if (remoteLang) setScoreboardLanguage(remoteLang);
     },
@@ -322,7 +320,7 @@ export const App: React.FC = () => {
       window.removeEventListener('resize', updateScale);
       window.removeEventListener('orientationchange', updateScale);
     };
-  }, [useBetaControls, isPortrait, isDisplayMode, controlPanelWidth, localDisplayMode, state.displayMode]);
+  }, [isPortrait, isDisplayMode, controlPanelWidth, localDisplayMode, state.displayMode]);
 
   const fullscreenContainerRef = useRef<HTMLDivElement>(null);
   const [fullscreenScale, setFullscreenScale] = useState(() => {
@@ -392,8 +390,13 @@ export const App: React.FC = () => {
     stateRef.current = state;
   }, [state]);
 
-  // Initialize sync mechanisms
+  // Initialize local same-machine sync mechanisms (Host & local Display window only; Remote/OBS rely on room-scoped usePeerSync)
   useEffect(() => {
+    if (isRemoteMode || isObsMode) {
+      channelRef.current = null;
+      return;
+    }
+
     const channel = new BroadcastChannel('scoreboard_sync');
     channelRef.current = channel;
 
@@ -444,8 +447,10 @@ export const App: React.FC = () => {
           consoleLanguage, 
           language: scoreboardLanguage 
         });
-        localStorage.setItem('scoreboard_state', JSON.stringify(currentState));
-        localStorage.setItem('scoreboard_sync_time', Date.now().toString());
+        try {
+          localStorage.setItem('scoreboard_state', JSON.stringify(currentState));
+          localStorage.setItem('scoreboard_sync_time', Date.now().toString());
+        } catch (e) {}
       }
     };
 
@@ -487,7 +492,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('message', handleMessage);
 
-    // 3. LocalStorage
+    // 3. LocalStorage (local Display mode fallback only)
     const handleStorage = (event: StorageEvent) => {
       if (event.key === 'scoreboard_state' && event.newValue) {
         try {
@@ -497,20 +502,32 @@ export const App: React.FC = () => {
           console.error("Failed to parse state from localStorage", e);
         }
       } else if (event.key === 'scoreboard_request_state' && !isDisplayMode && !isObsMode) {
-        localStorage.setItem('scoreboard_state', JSON.stringify(stateRef.current));
+        try {
+          localStorage.setItem('scoreboard_state', JSON.stringify(stateRef.current));
+        } catch (e) {}
       }
     };
     window.addEventListener('storage', handleStorage);
 
     // Request initial state or broadcast current state
-    if (isDisplayMode || isRemoteMode || isObsMode) {
+    if (isDisplayMode) {
       channel.postMessage({ type: 'REQUEST_STATE' });
       if (window.opener) {
         window.opener.postMessage({ type: 'REQUEST_STATE' }, '*');
       }
-      localStorage.setItem('scoreboard_request_state', Date.now().toString());
+      try {
+        localStorage.setItem('scoreboard_request_state', Date.now().toString());
+      } catch (e) {}
+      const savedState = localStorage.getItem('scoreboard_state');
+      if (savedState) {
+        try {
+          const parsed = JSON.parse(savedState);
+          parsed.animation = null;
+          handleSyncState(parsed);
+        } catch (e) {}
+      }
     } else {
-      // Controller broadcasts its state on mount to sync any existing display windows or OBS
+      // Controller broadcasts its state on mount to sync any existing local display windows
       channel.postMessage({ 
         type: 'SYNC_STATE', 
         state: stateRef.current, 
@@ -523,22 +540,12 @@ export const App: React.FC = () => {
       } catch (e) {}
     }
 
-    // Fallback: read from localStorage immediately
-    const savedState = localStorage.getItem('scoreboard_state');
-    if (savedState) {
-      try {
-        const parsed = JSON.parse(savedState);
-        parsed.animation = null;
-        handleSyncState(parsed);
-      } catch (e) {}
-    }
-
     return () => {
       channel.close();
       window.removeEventListener('message', handleMessage);
       window.removeEventListener('storage', handleStorage);
     };
-  }, [isDisplayMode]);
+  }, [isDisplayMode, isRemoteMode, isObsMode]);
 
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
@@ -670,6 +677,31 @@ export const App: React.FC = () => {
   };
   handleDispatchRef.current = handleDispatch;
 
+  const handleInteractiveDispatch = (action: ActionType) => {
+    if (needsRunnerPrompt(action, stateRef.current)) {
+      setPendingRunnerAction(action);
+      return;
+    }
+    handleDispatch(action);
+  };
+
+  // scoresheet sync (read-only). Only the host console polls; displays receive it through the existing sync.
+  // Uses dispatch directly instead of handleDispatch so imports are not pushed onto the undo history
+  const [isScoresheetModalOpen, setIsScoresheetModalOpen] = useState(false);
+  const getLatestState = React.useCallback(() => stateRef.current, []);
+  const { syncState: scoresheetSync, start: startScoresheetSync, stop: stopScoresheetSync } = useScoresheetSync({
+    enabled: !isDisplayMode && !isObsMode && !isRemoteMode,
+    dispatch,
+    getState: getLatestState,
+  });
+
+  // Start syncing when opened with ?scoresheet=<game ID>
+  useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get('scoresheet');
+    const gameId = param ? extractScoresheetGameId(param) : null;
+    if (gameId) startScoresheetSync(gameId);
+  }, [startScoresheetSync]);
+
   // Broadcast state to all connected peers whenever host state changes
   useEffect(() => {
     if (!isRemoteMode && !isObsMode && !isDisplayMode) {
@@ -677,8 +709,8 @@ export const App: React.FC = () => {
     }
   }, [state, scoreboardLanguage, isRemoteMode, isObsMode, isDisplayMode, peerBroadcastState]);
 
-  // Shortcuts are always enabled now
-  useShortcuts(true, shortcuts, handleDispatch, state);
+  // Shortcuts are always enabled when runner prompt modal is closed
+  useShortcuts(!pendingRunnerAction, shortcuts, handleInteractiveDispatch, state);
   
   const handleConfirmReset = () => {
     handleDispatch({ type: 'RESET_GAME' });
@@ -852,6 +884,7 @@ export const App: React.FC = () => {
           language={scoreboardLanguage}
           isVerticalFullscreen={false}
           isObsMode={true}
+          obsCard={obsCardParam}
         />
       </div>
     );
@@ -976,7 +1009,6 @@ export const App: React.FC = () => {
             peerReconnect();
             peerRequestState();
           }}
-          useBetaControls={useBetaControls}
           onExitRemoteMode={() => {
             setIsRemoteMode(false);
             const url = new URL(window.location.href);
@@ -1079,6 +1111,25 @@ export const App: React.FC = () => {
             </button>
             <div className="w-px h-6 bg-slate-700 mx-1"></div>
             <button
+              onClick={() => setIsScoresheetModalOpen(true)}
+              className={`p-1.5 rounded-md transition-all flex items-center space-x-1 ${
+                scoresheetSync.gameId
+                  ? 'bg-sky-600/30 text-sky-300 border border-sky-500/50 hover:bg-sky-600/40 shadow-sm'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-700'
+              }`}
+              title="scoresheet"
+            >
+              <Link2 size={18} />
+              {scoresheetSync.status === 'live' && (
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse"></span>
+              )}
+              {scoresheetSync.status === 'error' && (
+                <span className="w-1.5 h-1.5 rounded-full bg-red-400"></span>
+              )}
+              {isToolbarExpanded && <span className="text-xs font-medium ml-1">scoresheet</span>}
+            </button>
+            <div className="w-px h-6 bg-slate-700 mx-1"></div>
+            <button
               onClick={() => setIsUserGuideModalOpen(true)}
               className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-700 transition-colors flex items-center space-x-1"
               title="User Guide"
@@ -1133,13 +1184,13 @@ export const App: React.FC = () => {
       {/* Main Content Area */}
       <main className="flex-1 overflow-hidden relative flex">
         {/* Split Screen Layout */}
-        <div className={`w-full h-full flex ${(isPortrait && typeof window !== 'undefined' && window.innerWidth < 768) ? 'flex-col' : (useBetaControls ? 'flex-col md:flex-row' : 'flex-row')} gap-0 overflow-hidden`}>
+        <div className={`w-full h-full flex ${(isPortrait && typeof window !== 'undefined' && window.innerWidth < 768) ? 'flex-col' : 'flex-row'} gap-0 overflow-hidden`}>
           {/* Left/Top: Display */}
           <div 
             className={`flex-none p-2 sm:p-4 bg-slate-950 flex flex-col items-center justify-center ${isDisplayMode ? 'overflow-hidden' : 'overflow-y-auto overscroll-contain'} overflow-x-hidden no-scrollbar border-b md:border-b-0 md:border-r border-slate-700 relative ${
               (isPortrait && typeof window !== 'undefined' && window.innerWidth < 768)
                 ? 'w-full h-[35vh] sm:h-[42vh] shrink-0' 
-                : (useBetaControls ? 'w-full md:w-[var(--left-width)] h-[35vh] sm:h-[42vh] md:h-full shrink-0' : 'w-[var(--left-width)] h-full')
+                : 'w-[var(--left-width)] h-full'
             }`}
             style={{ 
               '--left-width': isDisplayMode ? '100%' : `calc(${100 - controlPanelWidth}% - 4px)`
@@ -1213,7 +1264,7 @@ export const App: React.FC = () => {
                     <ScoreboardDisplay 
                       ref={displayRef} 
                       state={localDisplayMode ? { ...state, displayMode: localDisplayMode } : state} 
-                      dispatch={handleDispatch} 
+                      dispatch={handleInteractiveDispatch} 
                       language={scoreboardLanguage} 
                       isVerticalFullscreen={false} 
                     />
@@ -1225,7 +1276,7 @@ export const App: React.FC = () => {
           {/* Resize Handle */}
           {!isDisplayMode && (
             <div 
-              className={`${(isPortrait && typeof window !== 'undefined' && window.innerWidth < 768) ? 'hidden' : (useBetaControls ? 'hidden md:flex' : 'flex')} w-1 bg-slate-700 hover:bg-blue-500 cursor-col-resize transition-colors z-50 items-center justify-center shrink-0`}
+              className={`${(isPortrait && typeof window !== 'undefined' && window.innerWidth < 768) ? 'hidden' : 'flex'} w-1 bg-slate-700 hover:bg-blue-500 cursor-col-resize transition-colors z-50 items-center justify-center shrink-0`}
               onMouseDown={(e) => {
                 e.preventDefault();
                 isResizingRef.current = true;
@@ -1239,26 +1290,17 @@ export const App: React.FC = () => {
           {/* Right/Bottom: Controls */}
           {!isDisplayMode && (
             <div 
-              className={`flex-1 overflow-y-auto overscroll-contain shadow-inner min-h-0 relative ${
-                (isPortrait && typeof window !== 'undefined' && window.innerWidth < 768) ? 'w-full' : (useBetaControls ? 'w-full md:w-auto' : '')
-              } ${useBetaControls ? 'bg-slate-900' : 'bg-gray-100'}`}
+              className={`flex-1 overflow-y-auto overscroll-contain shadow-inner min-h-0 relative bg-gray-100 ${
+                (isPortrait && typeof window !== 'undefined' && window.innerWidth < 768) ? 'w-full' : ''
+              }`}
               style={{ flexBasis: (isPortrait && typeof window !== 'undefined' && window.innerWidth < 768) ? undefined : `${controlPanelWidth}%` }}
             >
-                {useBetaControls ? (
-                  <ScoreboardControlsV2 
-                    state={state} 
-                    dispatch={handleDispatch} 
-                    language={consoleLanguage} 
-                    onOpenRecordModal={() => setIsGameRecordModalOpen(true)}
-                  />
-                ) : (
-                  <ScoreboardControls 
-                    state={state} 
-                    dispatch={handleDispatch} 
-                    language={consoleLanguage} 
-                    onOpenRecordModal={() => setIsGameRecordModalOpen(true)}
-                  />
-                )}
+                <ScoreboardControls 
+                  state={state} 
+                  dispatch={handleInteractiveDispatch} 
+                  language={consoleLanguage} 
+                  onOpenRecordModal={() => setIsGameRecordModalOpen(true)}
+                />
             </div>
           )}
         </div>
@@ -1267,7 +1309,7 @@ export const App: React.FC = () => {
        {/* Footer */}
        <footer className="bg-slate-900 text-slate-500 text-[10px] text-center p-1 border-t border-slate-800 flex flex-col sm:flex-row justify-center items-center gap-1 z-50 relative">
           <span>Made by Yorunann &amp; Good9tTo9t</span>
-          <span className="text-slate-600 ml-2">v3.9.0</span>
+          <span className="text-slate-600 ml-2">v4.0.0</span>
        </footer>
 
         <ShortcutSettingsModal
@@ -1292,8 +1334,19 @@ export const App: React.FC = () => {
           onConsoleLanguageChange={handleConsoleLanguageChange}
           onScoreboardLanguageChange={handleScoreboardLanguageChange}
           language={consoleLanguage}
-          useBetaControls={useBetaControls}
-          onToggleBetaControls={handleToggleBetaControls}
+          originalBaseballMode={Boolean(state.meta?.originalBaseballMode)}
+          onToggleOriginalBaseballMode={handleToggleOriginalBaseballMode}
+        />
+
+        <RunnerResolutionModal
+          action={pendingRunnerAction}
+          state={state}
+          language={consoleLanguage}
+          onConfirm={(resolvedAction) => {
+            setPendingRunnerAction(null);
+            handleDispatch(resolvedAction);
+          }}
+          onCancel={() => setPendingRunnerAction(null)}
         />
 
         <GameRecordModal
@@ -1302,6 +1355,15 @@ export const App: React.FC = () => {
           state={state}
           dispatch={handleDispatch}
           language={consoleLanguage}
+        />
+
+        <ScoresheetSyncModal
+          isOpen={isScoresheetModalOpen}
+          onClose={() => setIsScoresheetModalOpen(false)}
+          language={consoleLanguage}
+          syncState={scoresheetSync}
+          onStart={startScoresheetSync}
+          onStop={stopScoresheetSync}
         />
 
         <RemoteSyncModal

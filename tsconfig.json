@@ -29,7 +29,10 @@
   },
   "exclude": [
     "node_modules",
+    "dist",
+    "archive",
     "*.cjs",
+    "**/*.cjs",
     "relay"
   ]
 }

@@ -4,8 +4,9 @@ import { PitcherLineupSubModal, PitcherCandidate } from './PitcherLineupSubModal
 
 import React, { useRef, useEffect, useState } from 'react';
 import { GameState, ActionType, Player, Team, PitchInfo, GameMeta } from '../types';
+import { createUniqueId, deduplicateTeamPlayers } from '../constants';
 import { getPitcherCount } from '../reducer';
-import { Play, Pause, RotateCcw, RotateCw, Eye, EyeOff, User, Trash2, Plus, PenTool, Tv, LayoutTemplate, Square, Image as ImageIcon, RefreshCw, ArrowDown, ArrowUp, GripVertical, Settings, Check, CircleDot, ChevronDown, ChevronUp, ChevronRight, X, Flame, FileSpreadsheet, Smartphone } from 'lucide-react';
+import { Play, Pause, RotateCcw, RotateCw, Eye, EyeOff, User, Trash2, Plus, PenTool, Tv, LayoutTemplate, Square, Image as ImageIcon, RefreshCw, ArrowDown, ArrowUp, GripVertical, Settings, Check, CircleDot, ChevronDown, ChevronUp, ChevronRight, X, Flame, FileSpreadsheet, Smartphone, Pencil, ArrowLeftRight } from 'lucide-react';
 import { ImageCropperModal } from './ImageCropperModal';
 import { 
   DndContext, 
@@ -36,6 +37,7 @@ interface ControlsProps {
 const SortablePlayerRow = ({ 
   player, 
   idx, 
+  teamKey,
   isLineup, 
   isCurrentBatter, 
   onUpdate, 
@@ -46,6 +48,9 @@ const SortablePlayerRow = ({
   selectedPosId,
   selectedPlayerId,
   onRowClick,
+  onStartEdit,
+  onEndEdit,
+  isRowEditing,
   onPosClick,
   onPosDoubleClick,
   onPosBlur,
@@ -53,6 +58,7 @@ const SortablePlayerRow = ({
 }: { 
   player: Player; 
   idx: number; 
+  teamKey: 'home' | 'away';
   isLineup: boolean; 
   isCurrentBatter: boolean;
   onUpdate: (field: keyof Player, value: string) => void;
@@ -64,6 +70,9 @@ const SortablePlayerRow = ({
   selectedPosId?: string | null;
   selectedPlayerId?: string | null;
   onRowClick?: (id: string) => void;
+  onStartEdit?: (id: string) => void;
+  onEndEdit?: () => void;
+  isRowEditing?: boolean;
   onPosClick?: (id: string) => void;
   onPosDoubleClick?: (id: string) => void;
   onPosBlur?: () => void;
@@ -84,66 +93,204 @@ const SortablePlayerRow = ({
     zIndex: isDragging ? 10 : 1,
   };
 
+  const isSelected = selectedPlayerId === player.id;
+  const isSwapTarget = Boolean(selectedPlayerId && selectedPlayerId !== player.id);
+
   return (
     <div 
       ref={setNodeRef} 
       style={style} 
-      className={`flex items-center gap-1 text-xs p-1 rounded border min-w-max transition-colors ${isDragging ? 'opacity-50 bg-blue-50 border-blue-200' : selectedPlayerId === player.id ? 'bg-indigo-100 border-indigo-400' : isCurrentBatter ? 'bg-yellow-50 border-yellow-200' : 'bg-gray-50 border-transparent hover:bg-gray-100'}`}
-      onClick={(e) => {
-        const target = e.target as HTMLElement;
-        if (target.tagName === 'INPUT' || target.tagName === 'BUTTON' || target.closest('.cursor-grab')) return;
-        onRowClick?.(player.id);
-      }}
+      data-roster-interactive="true"
+      data-roster-team={teamKey}
+      data-editing-player-id={isRowEditing ? player.id : undefined}
+      className={`flex items-center gap-1.5 text-xs p-1 rounded-md border min-w-max transition-all ${
+        isDragging
+          ? 'opacity-50 bg-blue-50 border-blue-200'
+          : isSelected
+          ? 'bg-indigo-100 border-indigo-500 ring-2 ring-indigo-400/40 shadow-sm'
+          : isSwapTarget
+          ? 'bg-white border-indigo-200 hover:bg-indigo-50 hover:border-indigo-400'
+          : isCurrentBatter
+          ? 'bg-yellow-50 border-yellow-300'
+          : 'bg-gray-50 border-slate-200/70 hover:bg-gray-100'
+      }`}
     >
-      <div {...attributes} {...listeners} className="cursor-grab active:cursor-grabbing p-1 text-gray-500 hover:text-gray-800 transition-colors shrink-0">
+      {/* Drag Handle - clearly separated */}
+      <div
+        {...attributes}
+        {...listeners}
+        onClick={(e) => e.stopPropagation()}
+        className="cursor-grab active:cursor-grabbing p-1 pr-1.5 border-r border-slate-200 text-gray-400 hover:text-gray-800 transition-colors shrink-0"
+        title={language === 'zh' ? '拖曳調整順序' : 'Drag to reorder'}
+      >
         <GripVertical size={14} />
       </div>
-      {!isLineup ? null : <span className="w-4 shrink-0 text-gray-400 font-mono text-[10px] text-right">{idx + 1}</span>}
-      <input 
-        className={`w-8 shrink-0 border rounded px-1 text-center font-bold text-slate-900 bg-white ${selectedPosId === player.id ? 'ring-2 ring-blue-500' : ''} ${!isPosEditing ? 'cursor-pointer select-none' : ''}`} 
-        value={player.position || ''} 
-        placeholder="Pos" 
-        onChange={(e) => onUpdate('position', e.target.value)}
-        readOnly={!isPosEditing}
-        onClick={() => onPosClick?.(player.id)}
-        onDoubleClick={() => onPosDoubleClick?.(player.id)}
-        onBlur={() => onPosBlur?.()}
-      />
-      <input 
-        className="w-8 shrink-0 border rounded px-1 text-center text-slate-900 bg-white" 
-        value={player.number} 
-        placeholder="#" 
-        onChange={(e) => onUpdate('number', e.target.value)} 
-      />
-      <input 
-        className="w-24 shrink-0 border rounded px-1 text-slate-900 bg-white" 
-        value={player.name} 
-        placeholder="Name" 
-        onChange={(e) => onUpdate('name', e.target.value)} 
-      />
-      <input 
-        className="w-12 shrink-0 border rounded px-1 text-center text-slate-900 bg-white" 
-        value={player.stat} 
-        placeholder="Avg" 
-        onChange={(e) => onUpdate('stat', e.target.value)} 
-      />
-      <button 
-        onClick={onMove} 
-        className={`shrink-0 p-1 ${isLineup ? 'text-blue-400 hover:text-blue-600' : 'text-green-600 hover:text-green-700'}`} 
-        title={isLineup ? (language === 'zh' ? "移至板凳" : language === 'en' ? "To Bench" : "ベンチへ") : (language === 'zh' ? "移至打線" : language === 'en' ? "To Lineup" : "打順へ")}
-      >
-        {isLineup ? <ArrowDown size={14} /> : <ArrowUp size={14} />}
-      </button>
-      <button 
-        onClick={onSetPitcher} 
-        className="shrink-0 p-1 text-purple-400 hover:text-purple-600" 
-        title={language === 'en' ? 'Set as Pitcher' : language === 'zh' ? '設為投手' : '投手に設定'}
-      >
-        <CircleDot size={14} />
-      </button>
-      <button onClick={onRemove} className="shrink-0 p-1 text-red-400 hover:text-red-600" title={language === 'zh' ? '移除' : language === 'ja' ? '削除' : 'Remove'}>
-        <Trash2 size={14} />
-      </button>
+
+      {/* Main Clickable Player Area (or Inline Inputs when editing) */}
+      {isRowEditing ? (
+        <div className="flex items-center gap-1 flex-1 min-w-[155px]" onClick={(e) => e.stopPropagation()}>
+          <span className={`w-5 shrink-0 font-mono text-[10px] font-bold text-center ${isLineup ? 'text-blue-600' : 'text-amber-600'}`}>
+            {isLineup ? idx + 1 : `B${idx + 1}`}
+          </span>
+          <input 
+            className="w-9 shrink-0 border border-indigo-300 rounded px-1 py-0.5 text-center text-slate-900 bg-white font-mono" 
+            value={player.number} 
+            placeholder="#" 
+            onChange={(e) => onUpdate('number', e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') onEndEdit?.(); }}
+          />
+          <input 
+            autoFocus
+            className="w-24 shrink-0 border border-indigo-300 rounded px-1.5 py-0.5 text-slate-900 bg-white font-semibold" 
+            value={player.name} 
+            placeholder={language === 'zh' ? '球員姓名' : 'Name'} 
+            onChange={(e) => onUpdate('name', e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') onEndEdit?.(); }}
+          />
+          <input 
+            className="w-12 shrink-0 border border-indigo-300 rounded px-1 py-0.5 text-center text-slate-900 bg-white font-mono" 
+            value={player.stat} 
+            placeholder=".000" 
+            onChange={(e) => onUpdate('stat', e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') onEndEdit?.(); }}
+          />
+        </div>
+      ) : (
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onRowClick?.(player.id)}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            onStartEdit?.(player.id);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onRowClick?.(player.id);
+            }
+          }}
+          className={`flex items-center gap-1.5 flex-1 min-w-[155px] px-1.5 py-1 rounded cursor-pointer select-none transition-colors ${
+            isSelected ? 'text-indigo-950' : 'text-slate-800'
+          }`}
+          title={
+            language === 'zh'
+              ? '點擊選取此球員進行交換（雙擊可編輯姓名/背號）'
+              : 'Click to select for swap (double-click to edit)'
+          }
+        >
+          <span className={`w-5 shrink-0 font-mono text-[10px] font-bold text-center rounded py-0.5 ${
+            isSelected
+              ? 'bg-indigo-600 text-white'
+              : isLineup
+              ? 'bg-slate-200/80 text-slate-600'
+              : 'bg-amber-100 text-amber-700'
+          }`}>
+            {isLineup ? idx + 1 : `B${idx + 1}`}
+          </span>
+          <span className="text-[11px] font-mono text-slate-500 shrink-0 min-w-[24px] text-center">
+            {player.number ? `#${player.number}` : '#--'}
+          </span>
+          <span className={`font-bold truncate max-w-[96px] flex-1 ${!player.name ? 'text-slate-400 italic font-normal' : ''}`}>
+            {player.name || (language === 'zh' ? '未命名' : 'Unnamed')}
+          </span>
+          {player.stat && (
+            <span className="text-[10px] font-mono text-slate-500 shrink-0">
+              {player.stat}
+            </span>
+          )}
+          {isSelected && (
+            <span className="text-[10px] font-bold bg-indigo-600 text-white px-1.5 py-0.5 rounded shrink-0">
+              {language === 'zh' ? '已選取' : 'Selected'}
+            </span>
+          )}
+          {isSwapTarget && (
+            <span className="text-[10px] font-bold bg-indigo-50 text-indigo-600 border border-indigo-300 px-1.5 py-0.5 rounded flex items-center gap-0.5 shrink-0">
+              <ArrowLeftRight size={10} />
+              <span>{language === 'zh' ? '交換' : 'Swap'}</span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Position Pill - separated cleanly from player click area */}
+      {isPosEditing ? (
+        <input 
+          autoFocus
+          className="w-9 shrink-0 border rounded px-1 py-0.5 text-center font-bold text-[11px] text-slate-900 bg-white ring-2 ring-indigo-500 border-indigo-500 outline-none"
+          value={player.position || ''} 
+          placeholder="Pos" 
+          onChange={(e) => onUpdate('position', e.target.value)}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === 'Escape') onPosBlur?.();
+          }}
+          onBlur={() => onPosBlur?.()}
+        />
+      ) : (
+        <div
+          role="button"
+          tabIndex={0}
+          className={`w-9 shrink-0 border rounded px-1 py-0.5 text-center font-bold text-[11px] bg-white transition-all cursor-pointer select-none ${
+            selectedPosId === player.id
+              ? 'ring-2 ring-blue-500 border-blue-500 bg-blue-50 text-slate-900'
+              : selectedPosId
+              ? 'border-blue-300 hover:bg-blue-50 text-slate-900'
+              : 'border-slate-300 hover:border-slate-400 text-slate-900'
+          } ${!player.position ? 'text-slate-400 font-normal' : ''}`}
+          title={language === 'zh' ? '單擊交換守位 / 雙擊編輯守位' : 'Click to swap position / Double-click to edit'}
+          onClick={(e) => {
+            e.stopPropagation();
+            onPosClick?.(player.id);
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            onPosDoubleClick?.(player.id);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              onPosClick?.(player.id);
+            }
+          }}
+        >
+          {player.position || 'Pos'}
+        </div>
+      )}
+
+      {/* Right Action Buttons */}
+      <div className="flex items-center gap-0.5 shrink-0 pl-0.5 border-l border-slate-200" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          onClick={() => (isRowEditing ? onEndEdit?.() : onStartEdit?.(player.id))}
+          className={`p-1 rounded transition-colors ${
+            isRowEditing ? 'text-emerald-600 hover:text-emerald-700 bg-emerald-50' : 'text-slate-400 hover:text-slate-700'
+          }`}
+          title={isRowEditing ? (language === 'zh' ? '完成編輯' : 'Done') : (language === 'zh' ? '編輯資料' : 'Edit')}
+        >
+          {isRowEditing ? <Check size={13} /> : <Pencil size={12} />}
+        </button>
+        <button 
+          type="button"
+          onClick={onMove} 
+          className={`shrink-0 p-1 ${isLineup ? 'text-blue-400 hover:text-blue-600' : 'text-green-600 hover:text-green-700'}`} 
+          title={isLineup ? (language === 'zh' ? "移至板凳" : language === 'en' ? "To Bench" : "ベンチへ") : (language === 'zh' ? "移至打線" : language === 'en' ? "To Lineup" : "打順へ")}
+        >
+          {isLineup ? <ArrowDown size={14} /> : <ArrowUp size={14} />}
+        </button>
+        <button 
+          type="button"
+          onClick={onSetPitcher} 
+          className="shrink-0 p-1 text-purple-400 hover:text-purple-600" 
+          title={language === 'en' ? 'Set as Pitcher' : language === 'zh' ? '設為投手' : '投手に設定'}
+        >
+          <CircleDot size={14} />
+        </button>
+        <button type="button" onClick={onRemove} className="shrink-0 p-1 text-red-400 hover:text-red-600" title={language === 'zh' ? '移除' : language === 'ja' ? '削除' : 'Remove'}>
+          <Trash2 size={14} />
+        </button>
+      </div>
     </div>
   );
 };
@@ -266,7 +413,7 @@ const InningsAndRHEEditor: React.FC<{ state: GameState, dispatch: React.Dispatch
 
 const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatch: React.Dispatch<ActionType>, language?: 'en' | 'zh' | 'ja' }> = ({ teamKey, state, dispatch, language = 'zh' }) => {
   const globalTeam = state[teamKey === 'home' ? 'homeTeam' : 'awayTeam'];
-  const [draft, setDraft] = React.useState<Team>(globalTeam);
+  const [draft, setDraft] = React.useState<Team>(() => deduplicateTeamPlayers(globalTeam));
   const [cropModalOpen, setCropModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [tempImageSrc, setTempImageSrc] = useState('');
@@ -274,12 +421,54 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
   const [selectedPosId, setSelectedPosId] = useState<string | null>(null);
   const [editingPosId, setEditingPosId] = useState<string | null>(null);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
 
   const [isLineupOpen, setIsLineupOpen] = useState(true);
   const [isBenchOpen, setIsBenchOpen] = useState(false);
 
+  // Click anywhere outside interactive player rows/banner or press Escape to cancel selection / editing
+  useEffect(() => {
+    if (!selectedPlayerId && !selectedPosId && !editingPlayerId && !editingPosId) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      const interactiveEl = target?.closest('[data-roster-interactive="true"]');
+      if (!interactiveEl || interactiveEl.getAttribute('data-roster-team') !== teamKey) {
+        setSelectedPlayerId(null);
+        setSelectedPosId(null);
+        setEditingPlayerId(null);
+        setEditingPosId(null);
+        return;
+      }
+      if (editingPlayerId) {
+        const editingRow = target?.closest(`[data-editing-player-id="${editingPlayerId}"]`);
+        if (!editingRow) {
+          setEditingPlayerId(null);
+        }
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedPlayerId(null);
+        setSelectedPosId(null);
+        setEditingPlayerId(null);
+        setEditingPosId(null);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [selectedPlayerId, selectedPosId, editingPlayerId, editingPosId, teamKey]);
+
   const handlePosClick = (id: string) => {
     if (editingPosId === id) return;
+    setSelectedPlayerId(null);
+    setEditingPlayerId(null);
     if (selectedPosId && selectedPosId !== id) {
       const getPlayerLoc = (pid: string) => {
         let idx = draft.lineup.findIndex(p => p.id === pid);
@@ -310,6 +499,8 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
 
   
   const handleRowClick = (id: string) => {
+    setSelectedPosId(null);
+    setEditingPlayerId(null);
     if (selectedPlayerId && selectedPlayerId !== id) {
       const getPlayerLoc = (pid: string) => {
         let idx = draft.lineup.findIndex(p => p.id === pid);
@@ -350,6 +541,7 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
 
   const handlePosDoubleClick = (id: string) => {
     setSelectedPosId(null);
+    setSelectedPlayerId(null);
     setEditingPosId(id);
   };
 
@@ -366,7 +558,7 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
 
   // When global team reset occurs or team config changes externally, sync draft
   React.useEffect(() => {
-    setDraft(globalTeam);
+    setDraft(deduplicateTeamPlayers(globalTeam));
   }, [state.meta.settingsVersion]);
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -426,17 +618,27 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
   };
 
   const addLineupPlayer = () => {
-    setDraft(prev => ({
+    const newId = createUniqueId('p');
+    setDraft(prev => deduplicateTeamPlayers({
       ...prev,
-      lineup: [...prev.lineup, { id: Math.random().toString(36).substr(2, 9), name: '', number: '', stat: '', position: '' }]
+      lineup: [...prev.lineup, { id: newId, name: '', number: '', stat: '', position: '' }]
     }));
+    setIsLineupOpen(true);
+    setSelectedPlayerId(null);
+    setSelectedPosId(null);
+    setEditingPlayerId(newId);
   };
 
   const addBenchPlayer = () => {
-    setDraft(prev => ({
+    const newId = createUniqueId('b');
+    setDraft(prev => deduplicateTeamPlayers({
       ...prev,
-      bench: [...prev.bench, { id: Math.random().toString(36).substr(2, 9), name: '', number: '', stat: '', position: '' }]
+      bench: [...prev.bench, { id: newId, name: '', number: '', stat: '', position: '' }]
     }));
+    setIsBenchOpen(true);
+    setSelectedPlayerId(null);
+    setSelectedPosId(null);
+    setEditingPlayerId(newId);
   };
 
   const removeLineupPlayer = (index: number) => {
@@ -657,9 +859,71 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
           </div>
       </div>
 
+      {/* Active Swap Selection Banner */}
+      {(selectedPlayerId || selectedPosId) && (() => {
+        const targetPlayer = [...draft.lineup, ...draft.bench].find(p => p.id === (selectedPlayerId || selectedPosId));
+        return (
+          <div
+            data-roster-interactive="true"
+            data-roster-team={teamKey}
+            className={`mt-2 p-2 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 shadow-sm ${
+              selectedPlayerId
+                ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
+                : 'bg-blue-50 border-blue-300 text-blue-900'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <ArrowLeftRight size={14} className="shrink-0" />
+              <span className="font-bold truncate">
+                {selectedPlayerId
+                  ? (language === 'zh'
+                      ? `已選取「${targetPlayer?.name || targetPlayer?.number || '球員'}」：點擊任一打線或板凳球員即可直接交換（點空白處取消）`
+                      : `Selected "${targetPlayer?.name || 'Player'}": Click any lineup/bench player to swap`)
+                  : (language === 'zh'
+                      ? `已選取守位「${targetPlayer?.position || 'Pos'}」：點擊另一位守位即可互換（點空白處取消）`
+                      : `Selected position "${targetPlayer?.position || 'Pos'}": Click another position to swap`)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {selectedPlayerId && !isBenchOpen && draft.bench.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIsBenchOpen(true)}
+                  className="px-2 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-800 rounded font-bold text-[11px] border border-amber-300 transition-colors cursor-pointer"
+                >
+                  {language === 'zh' ? '展開板凳' : 'Open Bench'}
+                </button>
+              )}
+              {selectedPlayerId && !isLineupOpen && draft.lineup.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIsLineupOpen(true)}
+                  className="px-2 py-0.5 bg-blue-100 hover:bg-blue-200 text-blue-800 rounded font-bold text-[11px] border border-blue-300 transition-colors cursor-pointer"
+                >
+                  {language === 'zh' ? '展開打線' : 'Open Lineup'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPlayerId(null);
+                  setSelectedPosId(null);
+                }}
+                className="px-2 py-0.5 bg-white hover:bg-slate-100 text-slate-700 rounded font-bold text-[11px] border border-slate-300 flex items-center gap-1 cursor-pointer"
+              >
+                <X size={12} />
+                <span>{language === 'zh' ? '取消' : 'Cancel'}</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Lineup Editor */}
       <div className="bg-white rounded border shadow-sm mt-2 overflow-hidden">
         <div 
+          data-roster-interactive="true"
+          data-roster-team={teamKey}
           onClick={() => setIsLineupOpen(prev => !prev)}
           className="flex justify-between items-center p-2.5 bg-slate-50/70 hover:bg-slate-100/70 cursor-pointer select-none border-b transition-colors"
         >
@@ -679,7 +943,9 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
         </div>
         {isLineupOpen && (
           <div className="p-2.5">
-            <div className="text-[10px] text-gray-400 italic mb-1.5">拖曳左側圖示可重新排序</div>
+            <div className="text-[10px] text-gray-400 italic mb-1.5">
+              {language === 'zh' ? '點擊球員列可直接與打線或板凳交換 • 雙擊或點 ✎ 可編輯 • 拖曳左側 ⋮⋮ 排序' : 'Click row to swap • Double-click or ✎ to edit • Drag ⋮⋮ to reorder'}
+            </div>
             <DndContext 
               sensors={sensors} 
               collisionDetection={closestCenter} 
@@ -693,6 +959,7 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
                       key={player.id}
                       player={player}
                       idx={idx}
+                      teamKey={teamKey}
                       isLineup={true}
                       isCurrentBatter={idx === globalTeam.currentBatterIndex && ((state.isTop && teamKey === 'away') || (!state.isTop && teamKey === 'home'))}
                       language={language as "en" | "zh" | "ja"}
@@ -703,6 +970,13 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
                       selectedPosId={selectedPosId}
                       selectedPlayerId={selectedPlayerId}
                       onRowClick={handleRowClick}
+                      onStartEdit={(id) => {
+                        setSelectedPlayerId(null);
+                        setSelectedPosId(null);
+                        setEditingPlayerId(id);
+                      }}
+                      onEndEdit={() => setEditingPlayerId(null)}
+                      isRowEditing={editingPlayerId === player.id}
                       onPosClick={handlePosClick}
                       onPosDoubleClick={handlePosDoubleClick}
                       onPosBlur={() => setEditingPosId(null)}
@@ -719,6 +993,8 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
       {/* Bench Editor */}
       <div className="bg-slate-50 rounded border shadow-sm mt-2 overflow-hidden">
         <div 
+          data-roster-interactive="true"
+          data-roster-team={teamKey}
           onClick={() => setIsBenchOpen(prev => !prev)}
           className="flex justify-between items-center p-2.5 bg-slate-100/80 hover:bg-slate-200/60 cursor-pointer select-none border-b transition-colors"
         >
@@ -751,6 +1027,7 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
                       key={player.id}
                       player={player}
                       idx={idx}
+                      teamKey={teamKey}
                       isLineup={false}
                       isCurrentBatter={false}
                       language={language as "en" | "zh" | "ja"}
@@ -761,6 +1038,13 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
                       selectedPosId={selectedPosId}
                       selectedPlayerId={selectedPlayerId}
                       onRowClick={handleRowClick}
+                      onStartEdit={(id) => {
+                        setSelectedPlayerId(null);
+                        setSelectedPosId(null);
+                        setEditingPlayerId(id);
+                      }}
+                      onEndEdit={() => setEditingPlayerId(null)}
+                      isRowEditing={editingPlayerId === player.id}
                       onPosClick={handlePosClick}
                       onPosDoubleClick={handlePosDoubleClick}
                       onPosBlur={() => setEditingPosId(null)}
@@ -793,12 +1077,12 @@ const TeamEditor: React.FC<{ teamKey: 'home' | 'away', state: GameState, dispatc
         currentPlayers={draft.lineup}
         onImport={(newLineup, newBench, newPitcher) => {
           const updatedBench = newBench !== undefined ? newBench : draft.bench;
-          const newDraft = { 
+          const newDraft = deduplicateTeamPlayers({ 
             ...draft, 
             lineup: newLineup, 
             bench: updatedBench,
             ...(newPitcher ? { pitcher: newPitcher } : {})
-          };
+          });
           setDraft(newDraft);
           dispatch({ type: 'APPLY_TEAM_CONFIG', team: teamKey, config: newDraft });
         }}
@@ -970,12 +1254,7 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
   };
 
   const handleConfirmWalk = (walkType: '四球' | '四壞' | '觸身' | '不死三振' | '敬遠' | 'K+WP' | 'K+PB' | '失誤') => {
-    if (walkType === '不死三振' || walkType === 'K+WP' || walkType === 'K+PB') {
-      dispatch({ type: 'WALK', walkType });
-      dispatch({ type: 'TRIGGER_K' });
-    } else {
-      dispatch({ type: 'WALK', walkType });
-    }
+    dispatch({ type: 'WALK', walkType });
     setIsWalkModalOpen(false);
   };
 
@@ -985,27 +1264,9 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
     } else if (outType === '犧牲短打' && state.outs < 2) {
       dispatch({ type: 'SAC_BUNT' });
     } else if (outType === '雙殺') {
-      dispatch({ type: 'RECORD_AT_BAT', result: '雙殺' });
-      if (state.outs >= 1) {
-        dispatch({ type: 'NEXT_BATTER' });
-        dispatch({ type: 'NEXT_INNING' });
-      } else {
-        dispatch({ type: 'INCREMENT_OUT' });
-        dispatch({ type: 'INCREMENT_OUT' });
-        if (state.bases[0]) {
-          dispatch({ type: 'TOGGLE_BASE', baseIndex: 0 });
-        }
-        dispatch({ type: 'RESET_COUNT' });
-        dispatch({ type: 'NEXT_BATTER' });
-      }
+      dispatch({ type: 'DOUBLE_PLAY' });
     } else if (outType === '野選') {
-      dispatch({ type: 'RECORD_AT_BAT', result: '野選' });
-      if (!state.bases[0]) {
-        dispatch({ type: 'TOGGLE_BASE', baseIndex: 0 });
-      }
-      dispatch({ type: 'INCREMENT_OUT' });
-      dispatch({ type: 'RESET_COUNT' });
-      dispatch({ type: 'NEXT_BATTER' });
+      dispatch({ type: 'FIELDERS_CHOICE' });
     } else if (outType === '三振') {
       dispatch({ type: 'RECORD_AT_BAT', result: '三振' });
       dispatch({ type: 'TRIGGER_K' });
@@ -1123,6 +1384,7 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
             <h3 className="font-bold text-gray-700 text-sm uppercase tracking-wide border-b pb-1">
               {language === 'en' ? 'Umpire Controls' : language === 'zh' ? 'Umpire Controls 裁判控制' : '審判コントロール'}
             </h3>
+            {Boolean(state.meta?.originalBaseballMode) ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
             
             {/* Left Column (Count Controls) */}
@@ -1178,12 +1440,21 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
                   -
                 </button>
               </div>
-              <button 
-                className="w-full flex-1 min-h-[44px] bg-gray-700 hover:bg-gray-800 text-white font-bold py-2 rounded shadow transition-transform active:scale-95 text-lg"
-                onClick={() => dispatch({ type: 'RESET_COUNT' })}
-              >
-                {language === 'en' ? 'Reset Count' : language === 'zh' ? '重置好壞球' : 'カウントリセット'}
-              </button>
+              <div className="flex gap-2 w-full flex-1 min-h-[44px]">
+                <button 
+                  className="flex-[3] bg-gray-700 hover:bg-gray-800 text-white font-bold py-2 px-2 rounded shadow transition-transform active:scale-95 text-sm sm:text-base whitespace-nowrap"
+                  onClick={() => dispatch({ type: 'RESET_COUNT' })}
+                >
+                  {language === 'en' ? 'Reset Count' : language === 'zh' ? '重置好壞球' : 'カウントリセット'}
+                </button>
+                <button 
+                  className="flex-[2] bg-amber-600 hover:bg-amber-700 text-white font-bold py-2 px-2 rounded shadow transition-transform active:scale-95 text-sm sm:text-base whitespace-nowrap"
+                  onClick={() => dispatch({ type: 'FOUL_BALL' })}
+                  title={language === 'en' ? 'Foul Ball (+1 Pitch, +1 Strike if < 2)' : language === 'zh' ? '界外球 (用球數+1，兩好球後不加好球)' : 'ファウル (球数+1)'}
+                >
+                  {language === 'en' ? 'Foul' : language === 'zh' ? '界外球' : 'ファウル'}
+                </button>
+              </div>
               
               <div className="flex gap-2 w-full flex-1 min-h-[44px]">
                 <button
@@ -1227,18 +1498,18 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
                     </button>
                   </div>
                 </div>
-                <div className="flex-1 flex gap-1">
+                <div className="flex-1 flex gap-1.5">
                   <button 
                     className="flex-1 bg-gray-600 hover:bg-gray-700 text-white font-semibold py-2 px-2 rounded text-xs shadow-md flex items-center justify-center gap-1 transition-transform active:scale-95"
                     onClick={() => dispatch({ type: 'UNDO' })}
                     title={language === 'en' ? 'Undo (Ctrl+Z)' : language === 'zh' ? '復原 (Ctrl+Z)' : '元に戻す (Ctrl+Z)'}
                   >
-                    <RotateCcw size={14} /> {language === 'en' ? 'Undo' : language === 'zh' ? '復原' : '元に戻す'}
+                    <RotateCcw size={14} /> {language === 'en' ? 'Undo' : language === 'zh' ? '復原' : '戻す'}
                   </button>
                   <button 
                     className="flex-1 bg-gray-600 hover:bg-gray-700 text-white font-semibold py-2 px-2 rounded text-xs shadow-md flex items-center justify-center gap-1 transition-transform active:scale-95"
                     onClick={() => dispatch({ type: 'REDO' })}
-                    title={language === 'en' ? 'Redo (Ctrl+Y)' : language === 'zh' ? '重做 (Ctrl+Y)' : 'やり直し (Ctrl+Y)'}
+                    title={language === 'en' ? 'Redo (Ctrl+Y)' : language === 'zh' ? '重做 (Ctrl+Y)' : 'やり直す (Ctrl+Y)'}
                   >
                     <RotateCw size={14} /> {language === 'en' ? 'Redo' : language === 'zh' ? '重做' : 'やり直す'}
                   </button>
@@ -1312,17 +1583,306 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
                       value={state.inning}
                       onChange={(e) => dispatch({type: 'SET_INNING', value: parseInt(e.target.value) || 1})}
                     />
-                    <button 
-                      className="ml-auto bg-blue-800 hover:bg-blue-900 text-white font-bold px-2 py-1.5 rounded text-[10px] transition-transform active:scale-95"
-                      onClick={() => dispatch({ type: 'NEXT_INNING' })}
-                      title="Next Inning (Top/Bottom)"
-                    >
-                      {language === 'en' ? 'Next' : language === 'zh' ? '換局' : '次へ'}
-                    </button>
+                    <div className="ml-auto flex items-stretch rounded overflow-hidden">
+                      <button 
+                        className="bg-blue-800 hover:bg-blue-900 text-white font-bold px-2 py-1.5 text-[10px] transition-transform active:scale-95 flex items-center gap-0.5"
+                        onClick={() => dispatch({ type: 'NEXT_INNING' })}
+                        onContextMenu={(e) => { e.preventDefault(); dispatch({ type: 'PREVIOUS_HALF_INNING' }); }}
+                        title={language === 'en' ? 'Next Half Inning (+)' : language === 'zh' ? '下一半局 (換局 +)' : '次のイニング (+)'}
+                      >
+                        <span>{language === 'en' ? 'Next' : language === 'zh' ? '換局' : '次へ'}</span>
+                        <span>+</span>
+                      </button>
+                      <button 
+                        className="bg-blue-900 hover:bg-blue-950 text-white font-bold px-2 py-1.5 text-xs leading-none transition-transform active:scale-95 border-l border-blue-950 flex items-center justify-center"
+                        onClick={() => dispatch({ type: 'PREVIOUS_HALF_INNING' })}
+                        title={language === 'en' ? 'Previous Half Inning (-)' : language === 'zh' ? '退回上半局 (換局 -)' : '前のイニング (-)'}
+                      >
+                        -
+                      </button>
+                    </div>
                 </div>
               </div>
             </div>
-          </div>
+            </div>
+            ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-3 sm:gap-x-4 gap-y-2">
+              {/* Row 1 Left: Ball */}
+              <div className="flex min-h-[44px] md:col-start-1 md:row-start-1">
+                <button 
+                  className="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-2 rounded-l shadow flex-1 flex flex-col items-center justify-center transition-transform active:scale-95"
+                  onClick={() => dispatch({ type: 'INCREMENT_BALL' })}
+                  onContextMenu={(e) => { e.preventDefault(); dispatch({ type: 'DECREMENT_BALL' }); }}
+                >
+                  <span className="text-lg">{language === 'ja' ? 'ボール' : language === 'zh' ? '壞球' : 'BALL'}</span>
+                </button>
+                <button 
+                  className="bg-green-700 hover:bg-green-800 text-white font-bold px-4 rounded-r shadow flex items-center justify-center transition-transform active:scale-95 border-l border-green-800 text-xl"
+                  onClick={() => dispatch({ type: 'DECREMENT_BALL' })}
+                  title={language === 'en' ? 'Decrease Ball' : language === 'zh' ? '減少壞球' : 'ボール-1'}
+                >
+                  -
+                </button>
+              </div>
+
+              {/* Row 2 Left: Strike */}
+              <div className="flex min-h-[44px] md:col-start-1 md:row-start-2">
+                <button 
+                  className="bg-yellow-500 hover:bg-yellow-600 text-white font-bold py-2 px-2 rounded-l shadow flex-1 flex flex-col items-center justify-center transition-transform active:scale-95"
+                  onClick={() => dispatch({ type: 'INCREMENT_STRIKE' })}
+                  onContextMenu={(e) => { e.preventDefault(); dispatch({ type: 'DECREMENT_STRIKE' }); }}
+                >
+                  <span className="text-lg">{language === 'ja' ? 'ストライク' : language === 'zh' ? '好球' : 'STRIKE'}</span>
+                </button>
+                <button 
+                  className="bg-yellow-600 hover:bg-yellow-700 text-white font-bold px-4 rounded-r shadow flex items-center justify-center transition-transform active:scale-95 border-l border-yellow-700 text-xl"
+                  onClick={() => dispatch({ type: 'DECREMENT_STRIKE' })}
+                  title={language === 'en' ? 'Decrease Strike' : language === 'zh' ? '減少好球' : 'ストライク-1'}
+                >
+                  -
+                </button>
+              </div>
+
+              {/* Row 3 Left: Out */}
+              <div className="flex min-h-[44px] md:col-start-1 md:row-start-3">
+                <button 
+                  className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-2 rounded-l shadow flex-1 flex flex-col items-center justify-center transition-transform active:scale-95"
+                  onClick={() => {
+                    dispatch({ type: 'INCREMENT_OUT' });
+                    dispatch({ type: 'INCREMENT_PLAYER_STAT', role: 'pitcher' });
+                  }}
+                  onContextMenu={(e) => { e.preventDefault(); dispatch({ type: 'DECREMENT_OUT' }); }}
+                >
+                  <span className="text-lg">{language === 'ja' ? 'アウト' : language === 'zh' ? '出局' : 'OUT'}</span>
+                </button>
+                <button 
+                  className="bg-red-700 hover:bg-red-800 text-white font-bold px-4 rounded-r shadow flex items-center justify-center transition-transform active:scale-95 border-l border-red-800 text-xl"
+                  onClick={() => dispatch({ type: 'DECREMENT_OUT' })}
+                  title={language === 'en' ? 'Decrease Out' : language === 'zh' ? '減少出局' : 'アウト-1'}
+                >
+                  -
+                </button>
+              </div>
+
+              {/* Row 4 Left: Reset Count & Foul */}
+              <div className="flex gap-2 w-full min-h-[44px] md:col-start-1 md:row-start-4">
+                <button 
+                  className="flex-[3] bg-gray-700 hover:bg-gray-800 text-white font-bold py-2 px-2 rounded shadow transition-transform active:scale-95 text-sm sm:text-base whitespace-nowrap"
+                  onClick={() => dispatch({ type: 'RESET_COUNT' })}
+                >
+                  {language === 'en' ? 'Reset Count' : language === 'zh' ? '重置好壞球' : 'カウントリセット'}
+                </button>
+                <button 
+                  className="flex-[2] bg-amber-600 hover:bg-amber-700 text-white font-bold py-2 px-2 rounded shadow transition-transform active:scale-95 text-sm sm:text-base whitespace-nowrap"
+                  onClick={() => dispatch({ type: 'FOUL_BALL' })}
+                  title={language === 'en' ? 'Foul Ball (+1 Pitch, +1 Strike if < 2)' : language === 'zh' ? '界外球 (用球數+1，兩好球後不加好球)' : 'ファウル (球数+1)'}
+                >
+                  {language === 'en' ? 'Foul' : language === 'zh' ? '界外球' : 'ファウル'}
+                </button>
+              </div>
+
+              {/* Row 5 Left: Previous & Next Batter */}
+              <div className="flex gap-2 w-full min-h-[44px] md:col-start-1 md:row-start-5">
+                <button
+                  className="flex-1 bg-indigo-100 hover:bg-indigo-200 text-indigo-800 font-semibold py-2 rounded text-xs flex items-center justify-center gap-2 border border-indigo-200 transition-transform active:scale-95"
+                  onClick={() => dispatch({ type: 'PREVIOUS_BATTER' })}
+                >
+                  <User size={14} /> {language === 'en' ? 'Previous Batter' : language === 'zh' ? '上一位打者' : '前の打者へ'}
+                </button>
+                <button
+                  className="flex-1 bg-indigo-100 hover:bg-indigo-200 text-indigo-800 font-semibold py-2 rounded text-xs flex items-center justify-center gap-2 border border-indigo-200 transition-transform active:scale-95"
+                  onClick={() => dispatch({ type: 'NEXT_BATTER' })}
+                >
+                  <User size={14} /> {language === 'en' ? 'Next Batter' : language === 'zh' ? '下一位打者' : '次の打者へ'}
+                </button>
+              </div>
+
+              {/* Row 6 Left: HR & Undo / Redo */}
+              <div className="flex gap-4 items-stretch h-[60px] md:col-start-1 md:row-start-6">
+                <div className="flex-1 flex justify-center items-center">
+                  <div className="relative w-14 h-14 shrink-0 group">
+                    {hrState === 'playing' && (
+                        <svg className="absolute inset-[-4px] w-[64px] h-[64px] -rotate-90 pointer-events-none rounded-full" style={{ zIndex: 10 }}>
+                            <circle cx="32" cy="32" r="30" stroke="transparent" strokeWidth="4" fill="none" />
+                            <circle cx="32" cy="32" r="30" stroke="#a855f7" strokeWidth="4" fill="none" strokeDasharray="188.5" style={{ animation: 'hrProgressSvg 5s linear forwards' }} />
+                        </svg>
+                    )}
+                    {hrState === 'locked' && (
+                        <div className="absolute inset-[-4px] rounded-full border-4 border-purple-500 shadow-[0_0_10px_#a855f7]" style={{ zIndex: 10, pointerEvents: 'none' }} />
+                    )}
+                    <button
+                        className={`absolute inset-0 bg-purple-600 hover:bg-purple-700 text-white font-black text-lg rounded-full shadow-lg transition-transform active:scale-95 flex items-center justify-center border-4 border-transparent ${hrState !== 'idle' ? 'animate-pulse' : ''}`}
+                      onMouseDown={handleHrMouseDown}
+                      onMouseUp={handleHrMouseUp}
+                      onMouseLeave={handleHrMouseUp}
+                      onTouchStart={handleHrMouseDown}
+                      onTouchEnd={handleHrMouseUp}
+                      onDoubleClick={handleHrDoubleClick}
+                      title="HOME RUN (Hold to lock)"
+                    >
+                      HR
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 flex gap-1.5">
+                  <button 
+                    className="flex-1 bg-gray-600 hover:bg-gray-700 text-white font-semibold py-2 px-2 rounded text-xs shadow-md flex items-center justify-center gap-1 transition-transform active:scale-95"
+                    onClick={() => dispatch({ type: 'UNDO' })}
+                    title={language === 'en' ? 'Undo (Ctrl+Z)' : language === 'zh' ? '復原 (Ctrl+Z)' : '元に戻す (Ctrl+Z)'}
+                  >
+                    <RotateCcw size={14} /> {language === 'en' ? 'Undo' : language === 'zh' ? '復原' : '戻す'}
+                  </button>
+                  <button 
+                    className="flex-1 bg-gray-600 hover:bg-gray-700 text-white font-semibold py-2 px-2 rounded text-xs shadow-md flex items-center justify-center gap-1 transition-transform active:scale-95"
+                    onClick={() => dispatch({ type: 'REDO' })}
+                    title={language === 'en' ? 'Redo (Ctrl+Y)' : language === 'zh' ? '重做 (Ctrl+Y)' : 'やり直す (Ctrl+Y)'}
+                  >
+                    <RotateCw size={14} /> {language === 'en' ? 'Redo' : language === 'zh' ? '重做' : 'やり直す'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 7 Left: Stretched Inning Control (moved below HR/Undo/Redo) */}
+              <div className="flex items-center gap-2 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 shadow-sm h-full min-h-[48px] w-full md:col-start-1 md:row-start-7">
+                <span className="text-xs font-bold text-gray-500 shrink-0">INN:</span>
+                <input 
+                  type="number" 
+                  className="w-10 text-center font-bold border-none outline-none text-slate-900 bg-white text-sm"
+                  value={state.inning}
+                  onChange={(e) => dispatch({type: 'SET_INNING', value: parseInt(e.target.value) || 1})}
+                />
+                <div className="flex-1 flex items-stretch shadow-sm rounded overflow-hidden">
+                  <button 
+                    className="flex-1 bg-blue-800 hover:bg-blue-900 text-white font-bold px-2.5 py-2 text-sm transition-transform active:scale-95 text-center flex items-center justify-center gap-1"
+                    onClick={() => dispatch({ type: 'NEXT_INNING' })}
+                    onContextMenu={(e) => { e.preventDefault(); dispatch({ type: 'PREVIOUS_HALF_INNING' }); }}
+                    title={language === 'en' ? 'Next Half Inning (+)' : language === 'zh' ? '下一半局 (換局 +)' : '次のイニング (+)'}
+                  >
+                    <span>{language === 'en' ? 'Inning' : language === 'zh' ? '換局' : 'イニング'}</span>
+                    <span className="text-base leading-none">+</span>
+                  </button>
+                  <button 
+                    className="bg-blue-900 hover:bg-blue-950 text-white font-bold px-3.5 py-2 text-base leading-none transition-transform active:scale-95 border-l border-blue-950 flex items-center justify-center"
+                    onClick={() => dispatch({ type: 'PREVIOUS_HALF_INNING' })}
+                    title={language === 'en' ? 'Previous Half Inning (-)' : language === 'zh' ? '退回上半局 (換局 -)' : '前のイニング (-)'}
+                  >
+                    -
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 1 Right: Flyout & Groundout */}
+              <div className="flex gap-2 w-full min-h-[44px] md:col-start-2 md:row-start-1">
+                <button 
+                  className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-2 rounded shadow transition-transform active:scale-95 text-sm text-center"
+                  onClick={() => dispatch({ type: 'BATTER_OUT', outType: '高飛' })}
+                >
+                  {language === 'en' ? 'Flyout' : language === 'zh' ? '高飛' : 'フライ'}
+                </button>
+                <button 
+                  className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-2 rounded shadow transition-transform active:scale-95 text-sm text-center"
+                  onClick={() => dispatch({ type: 'BATTER_OUT', outType: '滾地' })}
+                >
+                  {language === 'en' ? 'Groundout' : language === 'zh' ? '滾地' : 'ゴロ'}
+                </button>
+              </div>
+
+              {/* Row 2 Right: 1B */}
+              <button 
+                className="w-full min-h-[44px] bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded shadow transition-transform active:scale-95 text-sm text-center md:col-start-2 md:row-start-2"
+                onClick={() => dispatch({ type: 'SINGLE' })}
+              >
+                {language === 'en' ? '1B / Single' : language === 'zh' ? '一壘安' : 'シングル (1B)'}
+              </button>
+
+              {/* Row 3 Right: 2B */}
+              <button 
+                className="w-full min-h-[44px] bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded shadow transition-transform active:scale-95 text-sm text-center md:col-start-2 md:row-start-3"
+                onClick={() => dispatch({ type: 'DOUBLE' })}
+              >
+                {language === 'en' ? '2B / Double' : language === 'zh' ? '二壘安' : 'ツーベース (2B)'}
+              </button>
+
+              {/* Row 4 Right: 3B */}
+              <button 
+                className="w-full min-h-[44px] bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded shadow transition-transform active:scale-95 text-sm text-center md:col-start-2 md:row-start-4"
+                onClick={() => dispatch({ type: 'TRIPLE' })}
+              >
+                {language === 'en' ? '3B / Triple' : language === 'zh' ? '三壘安' : 'スリーベース (3B)'}
+              </button>
+
+              {/* Rows 5-6 Right: Direct On-Base Frame (Blue border, 2x3 buttons) */}
+              <div className="w-full h-full border-2 border-blue-500 rounded-lg p-1.5 bg-blue-50/30 grid grid-cols-3 grid-rows-2 gap-1.5 md:col-start-2 md:row-start-5 md:row-span-2">
+                <button
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  onClick={() => handleConfirmWalk('四壞')}
+                  title={language === 'en' ? 'Base on Balls (BB)' : language === 'zh' ? '四壞球保送' : '四球'}
+                >
+                  {language === 'en' ? 'BB' : language === 'zh' ? '四壞' : '四球'}
+                </button>
+                <button
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  onClick={() => handleConfirmWalk('敬遠')}
+                  title={language === 'en' ? 'Intentional Walk (IBB)' : language === 'zh' ? '故意四壞 (敬遠)' : '敬遠'}
+                >
+                  {language === 'en' ? 'IBB' : language === 'zh' ? '敬遠' : '敬遠'}
+                </button>
+                <button
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  onClick={() => handleConfirmWalk('觸身')}
+                  title={language === 'en' ? 'Hit by Pitch (HBP)' : language === 'zh' ? '觸身球' : '死球'}
+                >
+                  {language === 'en' ? 'HBP' : language === 'zh' ? '觸身' : '死球'}
+                </button>
+                <button
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  onClick={() => handleConfirmWalk('失誤')}
+                  title={language === 'en' ? 'Reach on Error (E)' : language === 'zh' ? '失誤上壘' : '失策'}
+                >
+                  {language === 'en' ? 'E' : language === 'zh' ? '失誤' : '失策'}
+                </button>
+                <button
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  onClick={() => handleConfirmWalk('K+WP')}
+                  title={language === 'en' ? 'Wild Pitch D3K' : language === 'zh' ? '暴投不死三振' : '暴投振り逃げ'}
+                >
+                  K+WP
+                </button>
+                <button
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  onClick={() => handleConfirmWalk('K+PB')}
+                  title={language === 'en' ? 'Passed Ball D3K' : language === 'zh' ? '捕逸不死三振' : '捕逸振り逃げ'}
+                >
+                  K+PB
+                </button>
+              </div>
+
+              {/* Row 7 Right: Direct Advance Frame (Orange border, 3 buttons) */}
+              <div className="w-full h-full min-h-[48px] border-2 border-orange-500 rounded-lg p-1.5 bg-orange-50/30 grid grid-cols-3 gap-1.5 md:col-start-2 md:row-start-7">
+                <button
+                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  onClick={() => dispatch({ type: 'WILD_PITCH', subType: 'WP' })}
+                  title={language === 'en' ? 'Wild Pitch (WP)' : language === 'zh' ? '暴投 (Wild Pitch)' : '暴投'}
+                >
+                  {language === 'en' ? 'WP' : language === 'zh' ? '暴投' : '暴投'}
+                </button>
+                <button
+                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  onClick={() => dispatch({ type: 'WILD_PITCH', subType: 'PB' })}
+                  title={language === 'en' ? 'Passed Ball (PB)' : language === 'zh' ? '捕逸 (Passed Ball)' : '捕逸'}
+                >
+                  {language === 'en' ? 'PB' : language === 'zh' ? '捕逸' : '捕逸'}
+                </button>
+                <button
+                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  onClick={() => dispatch({ type: 'WILD_PITCH', subType: 'BK' })}
+                  title={language === 'en' ? 'Balk (BK)' : language === 'zh' ? '投手犯規 (Balk)' : 'ボーク'}
+                >
+                  {language === 'en' ? 'BK' : language === 'zh' ? '犯規' : 'ボーク'}
+                </button>
+              </div>
+            </div>
+            )}
 
             {/* Current Matchup Duel & Substitutions Card (Moved below HR and Pitch Count) */}
             <div className="bg-white rounded-xl border border-gray-200 p-3 sm:p-3.5 shadow-sm space-y-2.5">
@@ -1386,14 +1946,6 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
                       <span className="w-2.5 h-2.5 rounded-full inline-block shrink-0" style={{ backgroundColor: activeBatterTeamObj.color }} />
                       <span className="truncate">{activeBatterTeamObj.name} {language === 'zh' ? `第${activeBatterTeamObj.currentBatterIndex + 1}棒` : language === 'ja' ? `${activeBatterTeamObj.currentBatterIndex + 1}番打者` : `#${activeBatterTeamObj.currentBatterIndex + 1} Batter`}</span>
                     </span>
-                    <div className="flex items-center gap-1">
-                      <span className="text-[10px] bg-emerald-100 text-emerald-800 font-mono font-bold px-1.5 py-0.5 rounded" title="得分 (Runs)">
-                        R: {activeBatter?.runs || 0}
-                      </span>
-                      <span className="text-[10px] bg-blue-100 text-blue-800 font-mono font-bold px-1.5 py-0.5 rounded" title="打點 (RBI)">
-                        RBI: {activeBatter?.rbi || 0}
-                      </span>
-                    </div>
                   </div>
                   <div className="font-bold text-gray-900 text-sm truncate my-0.5">
                     {activeBatter?.name || '---'} {activeBatter?.number ? `#${activeBatter.number}` : ''}
@@ -1549,40 +2101,95 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
                 </div>
              </div>
              
-             <div className="mt-4 pt-4 border-t w-full">
-               <h4 className="font-semibold text-gray-600 text-xs uppercase mb-2">{language === 'en' ? 'Broadcast Mode Settings' : language === 'zh' ? '轉播模式設定' : '配信モード設定'}</h4>
-               <div className="flex items-center gap-2 flex-wrap">
-                 <button
-                   onClick={() => dispatch({ type: 'TOGGLE_ADJUSTMENT_MODE' })}
-                   className={`flex items-center gap-2 px-3 py-2 rounded text-sm font-medium transition-colors ${
-                     state.isAdjustmentMode 
-                       ? 'bg-blue-600 text-white shadow-inner' 
-                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300'
-                   }`}
-                 >
-                   {state.isAdjustmentMode ? <Check size={16} /> : <Settings size={16} />}
-                   {state.isAdjustmentMode 
-                     ? (language === 'en' ? 'Finish Adjustment' : language === 'zh' ? '結束調整' : '調整終了') 
-                     : (language === 'en' ? 'Adjustment Mode' : language === 'zh' ? '調整模式' : '調整モード')}
-                 </button>
+               <div className="mt-4 pt-4 border-t w-full">
+                 <h4 className="font-semibold text-gray-600 text-xs uppercase mb-2">{language === 'en' ? 'Broadcast Mode Settings' : language === 'zh' ? '轉播模式設定' : '配信モード設定'}</h4>
 
-                 {state.isAdjustmentMode && (
+                 {/* Extra Broadcast Graphic Card Toggles */}
+                 <div className="mb-2.5 space-y-1.5">
+                   <div className="text-[11px] font-semibold text-slate-500">
+                     {language === 'en' ? 'Broadcast Graphic Cards' : language === 'zh' ? '轉播字卡顯示切換' : '実況グラフィックカード'}
+                   </div>
+                   <div className="grid grid-cols-3 gap-1.5">
+                     <button
+                       type="button"
+                       onClick={() => dispatch({ type: 'UPDATE_META', field: 'broadcastShowBatterAbCard', value: !state.meta.broadcastShowBatterAbCard })}
+                       className={`px-2 py-2 rounded border text-xs font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                         state.meta.broadcastShowBatterAbCard
+                           ? 'bg-cyan-600 border-cyan-500 text-white shadow-sm'
+                           : 'bg-white border-gray-300 text-gray-600 hover:bg-slate-50'
+                       }`}
+                     >
+                       {state.meta.broadcastShowBatterAbCard ? <Eye size={13} /> : <EyeOff size={13} />}
+                       <span>{language === 'en' ? 'Batter AB' : language === 'zh' ? '打者打席' : '打者打席'}</span>
+                     </button>
+                     <button
+                       type="button"
+                       onClick={() => dispatch({ type: 'UPDATE_META', field: 'broadcastShowBatterStatsCard', value: !state.meta.broadcastShowBatterStatsCard })}
+                       className={`px-2 py-2 rounded border text-xs font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                         state.meta.broadcastShowBatterStatsCard
+                           ? 'bg-indigo-600 border-indigo-500 text-white shadow-sm'
+                           : 'bg-white border-gray-300 text-gray-600 hover:bg-slate-50'
+                       }`}
+                     >
+                       {state.meta.broadcastShowBatterStatsCard ? <Eye size={13} /> : <EyeOff size={13} />}
+                       <span>{language === 'en' ? 'Batter Stats' : language === 'zh' ? '打者數據' : '打者成績'}</span>
+                     </button>
+                     <button
+                       type="button"
+                       onClick={() => dispatch({ type: 'UPDATE_META', field: 'broadcastShowPitcherStatsCard', value: !state.meta.broadcastShowPitcherStatsCard })}
+                       className={`px-2 py-2 rounded border text-xs font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                         state.meta.broadcastShowPitcherStatsCard
+                           ? 'bg-emerald-600 border-emerald-500 text-white shadow-sm'
+                           : 'bg-white border-gray-300 text-gray-600 hover:bg-slate-50'
+                       }`}
+                     >
+                       {state.meta.broadcastShowPitcherStatsCard ? <Eye size={13} /> : <EyeOff size={13} />}
+                       <span>{language === 'en' ? 'Pitcher Stats' : language === 'zh' ? '投手數據' : '投手成績'}</span>
+                     </button>
+                   </div>
+                 </div>
+
+                 <div className="flex items-center gap-2 flex-wrap">
                    <button
-                     type="button"
-                     onClick={() => {
-                       dispatch({ type: 'UPDATE_META', field: 'broadcastMarginX', value: 20 });
-                       dispatch({ type: 'UPDATE_META', field: 'broadcastMarginY', value: 20 });
-                       dispatch({ type: 'UPDATE_META', field: 'broadcastScale', value: 1.0 });
-                       dispatch({ type: 'UPDATE_META', field: 'broadcastVisible', value: true });
-                     }}
-                     className="px-3 py-2 bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white font-medium rounded text-sm cursor-pointer flex items-center gap-1.5 shadow-xs transition-colors active:scale-95"
-                     title={language === 'zh' ? '若記分板被拖離畫面或消失，點此立即歸位至左下角預設位置' : 'Reset position if lost'}
+                     onClick={() => dispatch({ type: 'TOGGLE_ADJUSTMENT_MODE' })}
+                     className={`flex items-center gap-2 px-3 py-2 rounded text-sm font-medium transition-colors ${
+                       state.isAdjustmentMode 
+                         ? 'bg-blue-600 text-white shadow-inner' 
+                         : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300'
+                     }`}
                    >
-                     <RotateCcw size={14} />
-                     <span>{language === 'zh' ? '歸位記分板' : 'Reset Position'}</span>
+                     {state.isAdjustmentMode ? <Check size={16} /> : <Settings size={16} />}
+                     {state.isAdjustmentMode 
+                       ? (language === 'en' ? 'Finish Adjustment' : language === 'zh' ? '結束調整' : '調整終了') 
+                       : (language === 'en' ? 'Adjustment Mode' : language === 'zh' ? '調整模式' : '調整モード')}
                    </button>
-                 )}
-               </div>
+
+                   {state.isAdjustmentMode && (
+                     <button
+                       type="button"
+                       onClick={() => {
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastMarginX', value: 20 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastMarginY', value: 20 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastScale', value: 1.0 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastVisible', value: true });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastBatterAbX', value: 1280 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastBatterAbY', value: 20 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastBatterAbScale', value: 1.0 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastBatterStatsX', value: 650 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastBatterStatsY', value: 20 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastBatterStatsScale', value: 1.0 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastPitcherStatsX', value: 1460 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastPitcherStatsY', value: 200 });
+                         dispatch({ type: 'UPDATE_META', field: 'broadcastPitcherStatsScale', value: 1.0 });
+                       }}
+                       className="px-3 py-2 bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white font-medium rounded text-sm cursor-pointer flex items-center gap-1.5 shadow-xs transition-colors active:scale-95"
+                       title={language === 'zh' ? '若記分板或字卡被拖離畫面或消失，點此立即歸位至預設位置' : 'Reset position if lost'}
+                     >
+                       <RotateCcw size={14} />
+                       <span>{language === 'zh' ? '歸位記分板' : 'Reset Position'}</span>
+                     </button>
+                   )}
+                 </div>
                {state.isAdjustmentMode && (
                   <div className="mt-3 space-y-3">
                      {/* Font Sizes Section */}

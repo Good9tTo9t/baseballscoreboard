@@ -1,4 +1,5 @@
 
+import type { ScoresheetSnapshot } from './utils/scoresheetSync.ts';
 
 export interface Player {
   id: string;
@@ -8,6 +9,9 @@ export interface Player {
   position?: string;
   atBats?: string[];
   avg?: string;
+  ab?: number;
+  hr?: number;
+  ops?: string;
   inningsPitched?: string;
   battersFaced?: number;
   strikeouts?: number;
@@ -19,6 +23,12 @@ export interface Player {
   earnedRuns?: number;
   hitsAllowed?: number;
   runsAllowed?: number;
+  games?: number;
+  gamesStarted?: number;
+  wins?: number;
+  losses?: number;
+  era?: string;
+  whip?: string;
   isStarter?: boolean;
   previousPlayers?: Player[];
 }
@@ -90,11 +100,24 @@ export interface GameMeta {
   broadcastPlayerNumberStyle?: 'normal' | 'gray' | 'hidden';
   broadcastVisible?: boolean;
   broadcastAnimKey?: number;
+  broadcastShowBatterAbCard?: boolean;
+  broadcastShowBatterStatsCard?: boolean;
+  broadcastShowPitcherStatsCard?: boolean;
+  broadcastBatterAbX?: number;
+  broadcastBatterAbY?: number;
+  broadcastBatterAbScale?: number;
+  broadcastBatterStatsX?: number;
+  broadcastBatterStatsY?: number;
+  broadcastBatterStatsScale?: number;
+  broadcastPitcherStatsX?: number;
+  broadcastPitcherStatsY?: number;
+  broadcastPitcherStatsScale?: number;
   swapSides?: boolean;
   lineupPlayerNameSize?: number;
   lineupTeamNameSize?: number;
   lineupLogoSize?: number;
   settingsVersion?: number;
+  originalBaseballMode?: boolean;
 }
 
 // Game time limit countdown (e.g. 90-minute amateur games).
@@ -121,8 +144,44 @@ export interface AnimationData {
   isExiting?: boolean;
 }
 
+export interface SubstitutionDetail {
+  subType: 'pinch_hit' | 'pitcher_change' | 'lineup_sub';
+  team: 'away' | 'home';
+  teamName: string;
+  outgoingName: string;
+  outgoingNumber: string;
+  incomingName: string;
+  incomingNumber: string;
+  orderIndex?: number;
+  position?: string;
+}
+
+export type RunnerDestination = 1 | 2 | 3 | 4 | 'out';
+
+export interface RunnerOutcomeInput {
+  fromBase: 1 | 2 | 3;
+  playerId?: string;
+  toBase: RunnerDestination;
+}
+
+export interface RunnerMovement {
+  playerId?: string;
+  playerName: string;
+  playerNumber?: string;
+  fromBase: 0 | 1 | 2 | 3; // 0 = batter, 1 = 1B, 2 = 2B, 3 = 3B
+  toBase: RunnerDestination;
+}
+
+export interface RunnerBaseMeta {
+  pitcherId?: string;
+  reachedOnError?: boolean;
+  pbAdvances?: number;
+}
+
 export interface PlateAppearanceRecord {
   id: string;
+  recordType?: 'pa' | 'sub';
+  subDetail?: SubstitutionDetail;
   inning: number;
   isTop: boolean;
   paNumber: number; // Overall PA sequence number
@@ -144,6 +203,7 @@ export interface PlateAppearanceRecord {
   strikes: number;
   pitchesCount?: number;
   eventsDuringPa?: string[]; // e.g. ['暴投 (WP)', '捕逸 (PB)', '投手犯規 (BK)']
+  runnerMovements?: RunnerMovement[];
   result: string; // e.g. '一安', '三振', '四壞', '全壘打(2)', '滾地', '犧飛', '犧打'
   rbi: number;
   runs: number;
@@ -168,6 +228,9 @@ export interface GameState {
   // Runners (true = occupied)
   bases: [boolean, boolean, boolean]; // 1st, 2nd, 3rd
   baseRunners?: [string | null, string | null, string | null]; // IDs of players occupying 1st, 2nd, 3rd base
+  baseRunnerMeta?: [RunnerBaseMeta | null, RunnerBaseMeta | null, RunnerBaseMeta | null];
+  inningVirtualOuts?: number;
+  pitcherVirtualOuts?: number;
 
   // Active Players
   pitcher: Player;
@@ -208,6 +271,7 @@ export type ActionType =
   | { type: 'DECREMENT_BALL' }
   | { type: 'INCREMENT_STRIKE' }
   | { type: 'DECREMENT_STRIKE' }
+  | { type: 'FOUL_BALL' }
   | { type: 'TRIGGER_K' }
   | { type: 'INCREMENT_OUT' }
   | { type: 'DECREMENT_OUT' }
@@ -220,15 +284,17 @@ export type ActionType =
   | { type: 'RESET_TEAM'; team: 'home' | 'away' }
   | { type: 'RESET_TEAM_SETTINGS' }
   | { type: 'SWAP_TEAMS' }
-  | { type: 'WALK'; walkType?: '四球' | '四壞' | '觸身' | '不死三振' | '敬遠' | 'K+WP' | 'K+PB' | '失誤' }
-  | { type: 'SAC_FLY' }
-  | { type: 'SAC_BUNT' }
-  | { type: 'BATTER_OUT'; outType?: string }
-  | { type: 'SINGLE' }
-  | { type: 'DOUBLE' }
-  | { type: 'TRIPLE' }
+  | { type: 'WALK'; walkType?: '四球' | '四壞' | '觸身' | '不死三振' | '敬遠' | 'K+WP' | 'K+PB' | '失誤'; runnerOutcomes?: RunnerOutcomeInput[]; rbiOverride?: number }
+  | { type: 'SAC_FLY'; runnerOutcomes?: RunnerOutcomeInput[]; rbiOverride?: number }
+  | { type: 'SAC_BUNT'; runnerOutcomes?: RunnerOutcomeInput[]; rbiOverride?: number }
+  | { type: 'BATTER_OUT'; outType?: string; runnerOutcomes?: RunnerOutcomeInput[]; rbiOverride?: number }
+  | { type: 'DOUBLE_PLAY'; runnerOutcomes?: RunnerOutcomeInput[]; rbiOverride?: number }
+  | { type: 'FIELDERS_CHOICE'; runnerOutcomes?: RunnerOutcomeInput[]; rbiOverride?: number }
+  | { type: 'SINGLE'; runnerOutcomes?: RunnerOutcomeInput[]; rbiOverride?: number }
+  | { type: 'DOUBLE'; runnerOutcomes?: RunnerOutcomeInput[]; rbiOverride?: number }
+  | { type: 'TRIPLE'; runnerOutcomes?: RunnerOutcomeInput[]; rbiOverride?: number }
   | { type: 'HOME_RUN' }
-  | { type: 'WILD_PITCH'; subType?: 'WP' | 'PB' | 'BK' }
+  | { type: 'WILD_PITCH'; subType?: 'WP' | 'PB' | 'BK'; runnerOutcomes?: RunnerOutcomeInput[] }
   | { type: 'SET_ANIMATION'; animation: AnimationData | null }
   | { type: 'NEXT_INNING' }
   | { type: 'PREVIOUS_HALF_INNING' }
@@ -257,6 +323,8 @@ export type ActionType =
   | { type: 'UPDATE_BENCH_PLAYER'; team: 'home' | 'away'; index: number; field: keyof Player; value: string }
   | { type: 'REMOVE_PLAYER_FROM_BENCH'; team: 'home' | 'away'; index: number }
   | { type: 'SWAP_LINEUP_BENCH'; team: 'home' | 'away'; lineupIndex: number; benchIndex: number }
+  | { type: 'SWAP_PLAYERS'; team: 'home' | 'away'; list1: 'lineup' | 'bench'; index1: number; list2: 'lineup' | 'bench'; index2: number }
+  | { type: 'SWAP_POSITIONS'; team: 'home' | 'away'; list1: 'lineup' | 'bench'; index1: number; list2: 'lineup' | 'bench'; index2: number }
   | { type: 'MOVE_TO_BENCH'; team: 'home' | 'away'; index: number }
   | { type: 'MOVE_TO_LINEUP'; team: 'home' | 'away'; index: number }
   | { type: 'REORDER_LINEUP'; team: 'home' | 'away'; startIndex: number; endIndex: number }
@@ -282,6 +350,7 @@ export type ActionType =
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'REPLACE_STATE'; state: GameState }
+  | { type: 'APPLY_SCORESHEET_SNAPSHOT'; snapshot: ScoresheetSnapshot }
   | { type: 'TRIGGER_HR_BUBBLE' }
   | { type: 'LOCK_HR_ANIMATION' }
   | { type: 'EXIT_HR_ANIMATION' }

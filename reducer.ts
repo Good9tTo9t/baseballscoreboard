@@ -1,8 +1,9 @@
-import { GameState, ActionType, Player, Team, PlateAppearanceRecord } from './types';
-import { INITIAL_STATE } from './constants';
+import { GameState, ActionType, Player, Team, PlateAppearanceRecord, SubstitutionDetail, RunnerMovement, RunnerOutcomeInput, RunnerDestination, RunnerBaseMeta } from './types';
+import { INITIAL_STATE, createUniqueId, deduplicateTeamPlayers, deduplicateGameStatePlayers, cloneTeamWithFreshIds } from './constants';
+import { applyScoresheetSnapshot } from './utils/scoresheetSync';
 import { createGameClock, getGameClockRemainingMs } from './utils/gameClock';
 
-const generateId = () => Math.random().toString(36).substr(2, 9);
+const generateId = () => createUniqueId('id');
 
 export const createPlateAppearanceRecord = (
   state: GameState,
@@ -12,6 +13,7 @@ export const createPlateAppearanceRecord = (
     runs?: number;
     targetTeam?: 'away' | 'home';
     targetPlayerIndex?: number;
+    runnerMovements?: RunnerMovement[];
   }
 ): PlateAppearanceRecord => {
   const battingTeamKey = params.targetTeam 
@@ -28,7 +30,7 @@ export const createPlateAppearanceRecord = (
   const batter = battingTeam.lineup[batterIdx] || { id: 'unknown', name: '打者', number: '--' };
   const pitcher = pitchingTeam.pitcher || state.pitcher || { id: 'unknown', name: '投手', number: '--' };
   
-  const currentPbp = state.playByPlay || [];
+  const currentPbp = (state.playByPlay || []).filter(p => p.recordType !== 'sub');
   const paNumber = currentPbp.length + 1;
   const inningPbpCount = currentPbp.filter(p => p.inning === state.inning && p.isTop === state.isTop).length + 1;
 
@@ -45,6 +47,7 @@ export const createPlateAppearanceRecord = (
 
   return {
     id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+    recordType: 'pa',
     inning: state.inning,
     isTop: state.isTop,
     paNumber,
@@ -65,6 +68,7 @@ export const createPlateAppearanceRecord = (
     balls: state.balls,
     strikes: state.strikes,
     eventsDuringPa: state.currentPaEvents && state.currentPaEvents.length > 0 ? [...state.currentPaEvents] : undefined,
+    runnerMovements: params.runnerMovements && params.runnerMovements.length > 0 ? params.runnerMovements : undefined,
     result: params.result,
     rbi,
     runs,
@@ -72,6 +76,71 @@ export const createPlateAppearanceRecord = (
     homeScore: state.homeTeam.score,
     timestamp: Date.now()
   };
+};
+
+export const createSubstitutionRecord = (
+  state: GameState,
+  detail: SubstitutionDetail
+): PlateAppearanceRecord => {
+  const battingTeamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+  const pitchingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
+  const battingTeam = state[battingTeamKey];
+  const pitchingTeam = state[pitchingTeamKey];
+  const batter = battingTeam.lineup[battingTeam.currentBatterIndex] || { id: 'unknown', name: '打者', number: '--' };
+  const pitcher = pitchingTeam.pitcher || state.pitcher || { id: 'unknown', name: '投手', number: '--' };
+  const currentPaCount = (state.playByPlay || []).filter(p => p.recordType !== 'sub').length;
+
+  const subLabel = detail.subType === 'pitcher_change'
+    ? '換投'
+    : detail.subType === 'pinch_hit'
+      ? '代打/替換'
+      : '球員調度';
+
+  const outLabel = detail.outgoingName ? `#${detail.outgoingNumber || '--'} ${detail.outgoingName}` : '板凳';
+  const inLabel = `#${detail.incomingNumber || '--'} ${detail.incomingName || '球員'}`;
+
+  return {
+    id: `sub-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+    recordType: 'sub',
+    subDetail: detail,
+    inning: state.inning,
+    isTop: state.isTop,
+    paNumber: currentPaCount,
+    battingTeam: state.isTop ? 'away' : 'home',
+    battingTeamName: battingTeam.name || (state.isTop ? '客隊' : '主隊'),
+    pitchingTeam: !state.isTop ? 'away' : 'home',
+    pitchingTeamName: pitchingTeam.name || (!state.isTop ? '客隊' : '主隊'),
+    batterId: batter.id,
+    batterName: batter.name,
+    batterNumber: batter.number,
+    batterOrder: battingTeam.currentBatterIndex + 1,
+    pitcherId: pitcher.id,
+    pitcherName: pitcher.name,
+    pitcherNumber: pitcher.number,
+    outs: state.outs,
+    bases: [...state.bases] as [boolean, boolean, boolean],
+    balls: state.balls,
+    strikes: state.strikes,
+    result: `${subLabel}: ${outLabel} → ${inLabel}`,
+    rbi: 0,
+    runs: 0,
+    awayScore: state.awayTeam.score,
+    homeScore: state.homeTeam.score,
+    timestamp: Date.now()
+  };
+};
+
+const hasGameActivity = (state: GameState): boolean => {
+  return Boolean(
+    (state.playByPlay && state.playByPlay.length > 0) ||
+    state.inning > 1 ||
+    !state.isTop ||
+    state.outs > 0 ||
+    state.balls > 0 ||
+    state.strikes > 0 ||
+    state.awayTeam.score > 0 ||
+    state.homeTeam.score > 0
+  );
 };
 
 const incrementPitchStat = (stat?: string): string => {
@@ -169,9 +238,16 @@ const resolveScoringRunners = (
   const result: (string | null)[] = [];
   const usedIds = new Set<string>();
 
+  // Pre-seed all existing runner IDs on base so fallback guessing never duplicates someone already on another base
+  if (currentRunners) {
+    for (const id of currentRunners) {
+      if (id) usedIds.add(id);
+    }
+  }
+
   for (const baseIdx of scoringBaseIndices) {
     const runnerId = currentRunners ? currentRunners[baseIdx] : null;
-    if (runnerId && !usedIds.has(runnerId)) {
+    if (runnerId) {
       result.push(runnerId);
       usedIds.add(runnerId);
     } else {
@@ -190,6 +266,304 @@ const resolveScoringRunners = (
     }
   }
   return result;
+};
+
+const findTeamPlayerById = (team: Team, id?: string | null): Player | undefined => {
+  if (!id) return undefined;
+  const inLineup = team.lineup.find(p => p.id === id);
+  if (inLineup) return inLineup;
+  const inBench = team.bench.find(p => p.id === id);
+  if (inBench) return inBench;
+  for (const p of team.lineup) {
+    const prev = p.previousPlayers?.find(pp => pp.id === id);
+    if (prev) return prev;
+  }
+  return undefined;
+};
+
+const formatRunnerMovementZh = (m: RunnerMovement): string => {
+  const fromLabel = m.fromBase === 1 ? '一壘跑者' : m.fromBase === 2 ? '二壘跑者' : m.fromBase === 3 ? '三壘跑者' : '打者';
+  const toLabel = m.toBase === 4
+    ? '回本壘得分'
+    : m.toBase === 'out'
+      ? '出局'
+      : m.toBase === 3
+        ? (m.fromBase === 3 ? '留在三壘' : '上三壘')
+        : m.toBase === 2
+          ? (m.fromBase === 2 ? '留在二壘' : '上二壘')
+          : (m.fromBase === 1 ? '留在一壘' : '上一壘');
+  const numPart = m.playerNumber ? ` (#${m.playerNumber})` : '';
+  return `${fromLabel} ${m.playerName}${numPart} ${toLabel}`;
+};
+
+const parseIpOuts = (ipStr?: string): number => {
+  if (!ipStr) return 0;
+  const num = parseFloat(ipStr.trim());
+  if (Number.isNaN(num) || num <= 0) return 0;
+  const whole = Math.floor(num);
+  const frac = Math.round((num - whole) * 10);
+  if (frac === 1) return whole * 3 + 1;
+  if (frac === 2) return whole * 3 + 2;
+  return Math.round(num * 3);
+};
+
+const formatOutsToIp = (totalOuts: number): string => {
+  const safe = Math.max(0, totalOuts);
+  return `${Math.floor(safe / 3)}.${safe % 3}`;
+};
+
+interface ScoredRunnerDetail {
+  fromBase: 1 | 2 | 3;
+  meta: RunnerBaseMeta | null;
+}
+
+interface ResolvedBasePlay {
+  newBases: [boolean, boolean, boolean];
+  newRunners: [string | null, string | null, string | null];
+  newRunnerMeta: [RunnerBaseMeta | null, RunnerBaseMeta | null, RunnerBaseMeta | null];
+  runsScored: number;
+  runnerOuts: number;
+  scoringRunnerIds: (string | null)[];
+  runnerMovements: RunnerMovement[];
+  scoredRunnersDetail: ScoredRunnerDetail[];
+  retiredRunnerMetas: (RunnerBaseMeta | null)[];
+}
+
+const resolveBasePlayRunners = (
+  state: GameState,
+  teamObj: Team,
+  curIndex: number,
+  batter: Player | undefined,
+  defaultDestinations: Partial<Record<1 | 2 | 3, RunnerDestination>>,
+  batterDest: 1 | 2 | 3 | 4 | 'out',
+  runnerOutcomes?: RunnerOutcomeInput[],
+  options?: {
+    fieldingPitcherId?: string;
+    isErrorOrPbReach?: boolean;
+    isPassedBall?: boolean;
+    isWalk?: boolean;
+    batterInheritsOutRunnerMeta?: boolean;
+  }
+): ResolvedBasePlay => {
+  const rawRunners = state.baseRunners || [null, null, null];
+  const rawMeta = state.baseRunnerMeta || [null, null, null];
+  // Fill in any occupied bases that don't have a runner ID yet (legacy compatibility)
+  const resolvedIds: [string | null, string | null, string | null] = [...rawRunners] as [string | null, string | null, string | null];
+  const missingBases: (0 | 1 | 2)[] = [];
+  ([0, 1, 2] as const).forEach(idx => {
+    if (state.bases[idx] && !resolvedIds[idx]) {
+      missingBases.push(idx);
+    }
+  });
+  if (missingBases.length > 0) {
+    const guessed = resolveScoringRunners(teamObj, missingBases, resolvedIds, curIndex);
+    missingBases.forEach((bIdx, i) => {
+      resolvedIds[bIdx] = guessed[i] || null;
+    });
+  }
+
+  const newBases: [boolean, boolean, boolean] = [false, false, false];
+  const newRunners: [string | null, string | null, string | null] = [null, null, null];
+  const newRunnerMeta: [RunnerBaseMeta | null, RunnerBaseMeta | null, RunnerBaseMeta | null] = [null, null, null];
+  let runsScored = 0;
+  let runnerOuts = 0;
+  const scoringRunnerIds: (string | null)[] = [];
+  const runnerMovements: RunnerMovement[] = [];
+  const scoredRunnersDetail: ScoredRunnerDetail[] = [];
+  const retiredRunnerMetas: (RunnerBaseMeta | null)[] = [];
+
+  // Process lead runners first (3B -> 2B -> 1B)
+  for (const baseIdx of [2, 1, 0] as const) {
+    if (!state.bases[baseIdx]) continue;
+    const fromBase = (baseIdx + 1) as 1 | 2 | 3;
+    const runnerId = resolvedIds[baseIdx];
+    const runnerMeta = rawMeta[baseIdx] || null;
+    const player = findTeamPlayerById(teamObj, runnerId);
+    const explicit = runnerOutcomes?.find(o => o.fromBase === fromBase);
+    const toBase: RunnerDestination = explicit ? explicit.toBase : (defaultDestinations[fromBase] ?? fromBase);
+
+    if (toBase === 4) {
+      runsScored += 1;
+      if (runnerId) scoringRunnerIds.push(runnerId);
+      scoredRunnersDetail.push({ fromBase, meta: runnerMeta });
+    } else if (toBase === 'out') {
+      runnerOuts += 1;
+      retiredRunnerMetas.push(runnerMeta);
+    } else {
+      newBases[toBase - 1] = true;
+      newRunners[toBase - 1] = runnerId;
+      const gained = Math.max(0, toBase - fromBase);
+      const neutralizedPbAdv = (
+        options?.isWalk &&
+        !options?.isPassedBall &&
+        runnerMeta?.pbAdvances &&
+        (fromBase - runnerMeta.pbAdvances) === 1 &&
+        toBase >= 2
+      )
+        ? Math.max(0, toBase - 2)
+        : undefined;
+      newRunnerMeta[toBase - 1] = {
+        ...(runnerMeta || {}),
+        ...(options?.isPassedBall && gained > 0
+          ? { pbAdvances: (runnerMeta?.pbAdvances || 0) + gained }
+          : neutralizedPbAdv !== undefined
+            ? { pbAdvances: neutralizedPbAdv }
+            : {})
+      };
+    }
+
+    if (toBase !== fromBase) {
+      runnerMovements.push({
+        playerId: runnerId || undefined,
+        playerName: player?.name || '跑者',
+        playerNumber: player?.number || '',
+        fromBase,
+        toBase
+      });
+    }
+  }
+
+  // Place batter on base if safe
+  if (batterDest === 1 || batterDest === 2 || batterDest === 3) {
+    newBases[batterDest - 1] = true;
+    newRunners[batterDest - 1] = batter?.id || null;
+    if (options?.batterInheritsOutRunnerMeta && retiredRunnerMetas.length > 0 && retiredRunnerMetas[0]) {
+      const inherited = retiredRunnerMetas[0];
+      newRunnerMeta[batterDest - 1] = {
+        pitcherId: inherited.pitcherId || options?.fieldingPitcherId,
+        reachedOnError: Boolean(inherited.reachedOnError),
+        pbAdvances: 0
+      };
+    } else {
+      newRunnerMeta[batterDest - 1] = {
+        pitcherId: options?.fieldingPitcherId,
+        reachedOnError: Boolean(options?.isErrorOrPbReach),
+        pbAdvances: 0
+      };
+    }
+  }
+
+  return {
+    newBases,
+    newRunners,
+    newRunnerMeta,
+    runsScored,
+    runnerOuts,
+    scoringRunnerIds,
+    runnerMovements,
+    scoredRunnersDetail,
+    retiredRunnerMetas
+  };
+};
+
+interface PitchingPlayStatsParams {
+  outsRecorded?: number;
+  virtualOutsAdded?: number;
+  hitsAllowedAdded?: number;
+  walksAdded?: number;
+  strikeoutsAdded?: number;
+  scoredRunners?: ScoredRunnerDetail[];
+  batterScored?: boolean;
+  effectiveRunsCap?: number;
+  playAdvanceForPb?: number;
+  isDirectErrorOrPbPlay?: boolean;
+  batterOutBeforePlayEnd?: number;
+}
+
+const applyPitchingPlayToTeam = (
+  state: GameState,
+  fieldingTeam: Team,
+  params: PitchingPlayStatsParams
+): {
+  updatedFieldingTeam: Team;
+  nextInningVirtualOuts: number;
+  nextPitcherVirtualOuts: number;
+} => {
+  const curPitcher = fieldingTeam.pitcher;
+  const curPitcherId = curPitcher?.id;
+  const curInningVirtualOuts = state.inningVirtualOuts ?? state.outs;
+  const curPitcherVirtualOuts = state.pitcherVirtualOuts ?? state.outs;
+
+  const actualOutsAdded = Math.min(Math.max(0, 3 - state.outs), params.outsRecorded || 0);
+  const virtualOutsDelta = params.virtualOutsAdded ?? actualOutsAdded;
+  const batterOutThresholdAdd = params.batterOutBeforePlayEnd || 0;
+
+  // Determine runs and earned runs per responsible pitcher (supports inherited runners per MLB Rule 9.16(g) & 9.16(i))
+  const runDeltas = new Map<string, { runs: number; er: number }>();
+  const addRunToPitcher = (pid: string | undefined, isEarned: boolean) => {
+    const targetId = pid || curPitcherId || '__current__';
+    const prev = runDeltas.get(targetId) || { runs: 0, er: 0 };
+    runDeltas.set(targetId, {
+      runs: prev.runs + 1,
+      er: prev.er + (isEarned ? 1 : 0)
+    });
+  };
+
+  let remainingRunCap = params.effectiveRunsCap !== undefined ? Math.max(0, params.effectiveRunsCap) : Number.POSITIVE_INFINITY;
+  const scoredList = params.scoredRunners || [];
+
+  for (const runner of scoredList) {
+    if (remainingRunCap <= 0) break;
+    remainingRunCap -= 1;
+    const responsibleId = runner.meta?.pitcherId || curPitcherId;
+    const isInheritedFromPrevPitcher = Boolean(responsibleId && curPitcherId && responsibleId !== curPitcherId);
+    const virtualOutsForRun = isInheritedFromPrevPitcher
+      ? curInningVirtualOuts + batterOutThresholdAdd
+      : curPitcherVirtualOuts + batterOutThresholdAdd;
+
+    const pbAdv = runner.meta?.pbAdvances || 0;
+    const pbNeedsExtraAdvance = pbAdv > 0 && ((runner.fromBase - pbAdv) + (params.playAdvanceForPb || 0) < 4);
+
+    const isEarned =
+      !params.isDirectErrorOrPbPlay &&
+      !runner.meta?.reachedOnError &&
+      !pbNeedsExtraAdvance &&
+      virtualOutsForRun < 3;
+
+    addRunToPitcher(responsibleId, isEarned);
+  }
+
+  if (params.batterScored && remainingRunCap > 0) {
+    const isEarned =
+      !params.isDirectErrorOrPbPlay &&
+      (curPitcherVirtualOuts + batterOutThresholdAdd) < 3;
+    addRunToPitcher(curPitcherId, isEarned);
+  }
+
+  const curDelta = (curPitcherId ? runDeltas.get(curPitcherId) : undefined) || runDeltas.get('__current__') || { runs: 0, er: 0 };
+  const nextCurIp = actualOutsAdded > 0
+    ? formatOutsToIp(parseIpOuts(curPitcher.inningsPitched) + actualOutsAdded)
+    : curPitcher.inningsPitched;
+
+  const updatedCurPitcher: Player = {
+    ...curPitcher,
+    ...(nextCurIp !== undefined ? { inningsPitched: nextCurIp } : {}),
+    hitsAllowed: (curPitcher.hitsAllowed || 0) + (params.hitsAllowedAdded || 0),
+    walks: (curPitcher.walks || 0) + (params.walksAdded || 0),
+    strikeouts: (curPitcher.strikeouts || 0) + (params.strikeoutsAdded || 0),
+    runsAllowed: (curPitcher.runsAllowed || 0) + curDelta.runs,
+    earnedRuns: (curPitcher.earnedRuns || 0) + curDelta.er,
+  };
+
+  const updatedHistory = (fieldingTeam.pitcherHistory || []).map(hp => {
+    const delta = hp.id && hp.id !== curPitcherId ? runDeltas.get(hp.id) : undefined;
+    if (!delta) return hp;
+    return {
+      ...hp,
+      runsAllowed: (hp.runsAllowed || 0) + delta.runs,
+      earnedRuns: (hp.earnedRuns || 0) + delta.er,
+    };
+  });
+
+  return {
+    updatedFieldingTeam: {
+      ...fieldingTeam,
+      pitcher: updatedCurPitcher,
+      ...(fieldingTeam.pitcherHistory ? { pitcherHistory: updatedHistory } : {})
+    },
+    nextInningVirtualOuts: curInningVirtualOuts + virtualOutsDelta,
+    nextPitcherVirtualOuts: curPitcherVirtualOuts + virtualOutsDelta
+  };
 };
 
 export const isPitcherPosition = (pos?: string): boolean => {
@@ -280,6 +654,9 @@ function autoAdvanceHalfInning(
     outs: 0,
     bases: [false, false, false],
     baseRunners: [null, null, null],
+    baseRunnerMeta: [null, null, null],
+    inningVirtualOuts: 0,
+    pitcherVirtualOuts: 0,
     isTimerRunning: false,
     timer: state.initialTimer || 20,
     currentPaEvents: [],
@@ -308,12 +685,16 @@ export function reducer(state: GameState, action: ActionType): GameState {
   const pitchIncrementActions: ActionType['type'][] = [
     'INCREMENT_BALL',
     'INCREMENT_STRIKE',
+    'FOUL_BALL',
     'BATTER_OUT',
     'SINGLE',
     'DOUBLE',
     'TRIPLE',
     'HOME_RUN',
-    'SAC_FLY'
+    'SAC_FLY',
+    'SAC_BUNT',
+    'DOUBLE_PLAY',
+    'FIELDERS_CHOICE'
   ];
 
   if (pitchIncrementActions.includes(action.type)) {
@@ -356,38 +737,36 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       if (state.balls >= 3) {
         // Walk (Base on Balls)
         const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+        const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
         const teamObj = state[teamKey];
+        const fieldingTeam = state[fieldingTeamKey];
         const curIndex = teamObj.currentBatterIndex;
         const batter = teamObj.lineup[curIndex];
         const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
 
-        const curRunners = state.baseRunners || [state.bases[0] ? 'r0' : null, state.bases[1] ? 'r1' : null, state.bases[2] ? 'r2' : null];
-        let newBases = [...state.bases] as [boolean, boolean, boolean];
-        let newRunners: [string | null, string | null, string | null] = [...curRunners];
-        let runsScored = 0;
-        let scoringRunnerIds: (string | null)[] = [];
-
-        if (newBases[0]) {
-          if (newBases[1]) {
-            if (newBases[2]) {
-              runsScored = 1;
-              scoringRunnerIds = resolveScoringRunners(teamObj, [2], state.baseRunners, curIndex);
-              newRunners = [batter ? batter.id : null, curRunners[0], curRunners[1]];
-            } else {
-              newBases[2] = true;
-              newRunners[2] = curRunners[1];
-              newRunners[1] = curRunners[0];
-              newRunners[0] = batter ? batter.id : null;
-            }
-          } else {
-            newBases[1] = true;
-            newRunners[1] = curRunners[0];
-            newRunners[0] = batter ? batter.id : null;
-          }
-        } else {
-          newBases[0] = true;
-          newRunners[0] = batter ? batter.id : null;
-        }
+        const defaultWalkDest: Partial<Record<1 | 2 | 3, RunnerDestination>> = {
+          1: state.bases[0] ? 2 : 1,
+          2: state.bases[0] && state.bases[1] ? 3 : 2,
+          3: state.bases[0] && state.bases[1] && state.bases[2] ? 4 : 3
+        };
+        const {
+          newBases,
+          newRunners,
+          newRunnerMeta,
+          runsScored,
+          scoringRunnerIds,
+          runnerMovements,
+          scoredRunnersDetail
+        } = resolveBasePlayRunners(
+          state,
+          teamObj,
+          curIndex,
+          batter,
+          defaultWalkDest,
+          1,
+          undefined,
+          { fieldingPitcherId: fieldingTeam.pitcher?.id, isWalk: true }
+        );
 
         const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
           teamObj,
@@ -396,6 +775,13 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           runsScored, // batter RBI if bases loaded
           false
         );
+
+        const { updatedFieldingTeam } = applyPitchingPlayToTeam(state, fieldingTeam, {
+          walksAdded: 1,
+          scoredRunners: scoredRunnersDetail,
+          effectiveRunsCap: runsScored,
+          playAdvanceForPb: 1
+        });
 
         const resultText = runsScored > 0 ? '四壞(1)' : '四壞';
         const newLineup = [...updatedLineup];
@@ -409,7 +795,8 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         const paRecord = createPlateAppearanceRecord(state, {
           result: resultText,
           rbi: runsScored,
-          runs: 0
+          runs: 0,
+          runnerMovements
         });
         paRecord.balls = 4;
         paRecord.strikes = state.strikes;
@@ -422,6 +809,7 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           strikes: 0,
           bases: newBases,
           baseRunners: newRunners,
+          baseRunnerMeta: newRunnerMeta,
           playByPlay: [...(state.playByPlay || []), paRecord],
           currentPaEvents: [],
           [teamKey]: {
@@ -431,7 +819,8 @@ function baseReducer(state: GameState, action: ActionType): GameState {
             bench: updatedBench,
             currentBatterIndex: nextIndex,
             inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : teamObj.inningScores
-          }
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
         };
       }
       return { 
@@ -481,7 +870,8 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       const curPitcher = state[pitchingTeamKey].pitcher;
       const updatedPitcher = curPitcher ? {
         ...curPitcher,
-        strikeouts: (curPitcher.strikeouts || 0) + 1
+        strikeouts: (curPitcher.strikeouts || 0) + 1,
+        inningsPitched: formatOutsToIp(parseIpOuts(curPitcher.inningsPitched) + 1)
       } : curPitcher;
 
       const paRecord = createPlateAppearanceRecord(state, {
@@ -513,6 +903,8 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         strikes: 0,
         balls: 0,
         outs: state.outs + 1,
+        inningVirtualOuts: (state.inningVirtualOuts ?? state.outs) + 1,
+        pitcherVirtualOuts: (state.pitcherVirtualOuts ?? state.outs) + 1,
         strikeoutAnimationTrigger: (state.strikeoutAnimationTrigger || 0) + 1,
         strikeoutPitchingSide: state.isTop ? 'home' : 'away',
         playByPlay: [...(state.playByPlay || []), paRecord],
@@ -538,6 +930,12 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         strikes: Math.max(0, state.strikes - 1),
       };
 
+    case 'FOUL_BALL':
+      return {
+        ...state,
+        strikes: state.strikes < 2 ? state.strikes + 1 : state.strikes,
+      };
+
     case 'TRIGGER_K': {
       const pitchingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       const curPitcher = state[pitchingTeamKey].pitcher;
@@ -556,22 +954,40 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       };
     }
     
-    case 'INCREMENT_OUT':
+    case 'INCREMENT_OUT': {
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
+      const curPitcher = state[fieldingTeamKey].pitcher;
+      const updatedPitcher = curPitcher ? {
+        ...curPitcher,
+        inningsPitched: formatOutsToIp(parseIpOuts(curPitcher.inningsPitched) + 1)
+      } : curPitcher;
+
       if (state.outs >= 2) {
         return { 
           ...state, 
-          ...autoAdvanceHalfInning(state, 0)
+          ...autoAdvanceHalfInning(state, 0, undefined, updatedPitcher)
         };
       }
       return { 
         ...state, 
         outs: state.outs + 1,
+        inningVirtualOuts: (state.inningVirtualOuts ?? state.outs) + 1,
+        pitcherVirtualOuts: (state.pitcherVirtualOuts ?? state.outs) + 1,
+        ...(updatedPitcher ? {
+          [fieldingTeamKey]: {
+            ...state[fieldingTeamKey],
+            pitcher: updatedPitcher
+          }
+        } : {})
       };
+    }
       
     case 'DECREMENT_OUT':
       return {
         ...state,
         outs: Math.max(0, state.outs - 1),
+        inningVirtualOuts: Math.max(0, (state.inningVirtualOuts ?? state.outs) - 1),
+        pitcherVirtualOuts: Math.max(0, (state.pitcherVirtualOuts ?? state.outs) - 1),
       };
     
     case 'RESET_COUNT':
@@ -582,15 +998,28 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       newBases[action.baseIndex] = !newBases[action.baseIndex];
       const curRunners = state.baseRunners || [null, null, null];
       const newRunners = [...curRunners] as [string | null, string | null, string | null];
+      const curMeta = state.baseRunnerMeta || [null, null, null];
+      const newMeta = [...curMeta] as [RunnerBaseMeta | null, RunnerBaseMeta | null, RunnerBaseMeta | null];
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       if (!newBases[action.baseIndex]) {
         newRunners[action.baseIndex] = null;
-      } else if (!newRunners[action.baseIndex]) {
-        const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
-        const teamObj = state[teamKey];
-        const scoring = resolveScoringRunners(teamObj, [action.baseIndex], state.baseRunners, teamObj.currentBatterIndex);
-        newRunners[action.baseIndex] = scoring[0] || `runner_${action.baseIndex}`;
+        newMeta[action.baseIndex] = null;
+      } else {
+        if (!newRunners[action.baseIndex]) {
+          const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+          const teamObj = state[teamKey];
+          const scoring = resolveScoringRunners(teamObj, [action.baseIndex], newRunners, teamObj.currentBatterIndex);
+          newRunners[action.baseIndex] = scoring[0] || `runner_${action.baseIndex}`;
+        }
+        if (!newMeta[action.baseIndex]) {
+          newMeta[action.baseIndex] = {
+            pitcherId: state[fieldingTeamKey].pitcher?.id,
+            reachedOnError: false,
+            pbAdvances: 0
+          };
+        }
       }
-      return { ...state, bases: newBases, baseRunners: newRunners };
+      return { ...state, bases: newBases, baseRunners: newRunners, baseRunnerMeta: newMeta };
     }
 
     case 'ADD_SCORE':
@@ -676,6 +1105,9 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         outs: 0,
         bases: [false, false, false],
         baseRunners: [null, null, null],
+        baseRunnerMeta: [null, null, null],
+        inningVirtualOuts: 0,
+        pitcherVirtualOuts: 0,
         inning: 1,
         isTop: true,
         timer: state.initialTimer,
@@ -719,6 +1151,7 @@ function baseReducer(state: GameState, action: ActionType): GameState {
 
     case 'RESET_TEAM': {
       const targetTeam = action.team === 'home' ? 'homeTeam' : 'awayTeam';
+      const freshTemplate = cloneTeamWithFreshIds(INITIAL_STATE[targetTeam]);
       return {
         ...state,
         meta: {
@@ -727,19 +1160,21 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         },
         [targetTeam]: {
           ...state[targetTeam],
-          lineup: INITIAL_STATE[targetTeam].lineup,
-          bench: INITIAL_STATE[targetTeam].bench,
-          name: INITIAL_STATE[targetTeam].name,
-          fullName: INITIAL_STATE[targetTeam].fullName,
-          color: INITIAL_STATE[targetTeam].color,
-          baseColor: INITIAL_STATE[targetTeam].baseColor,
-          logoUrl: INITIAL_STATE[targetTeam].logoUrl,
-          pitcher: INITIAL_STATE[targetTeam].pitcher,
+          lineup: freshTemplate.lineup,
+          bench: freshTemplate.bench,
+          name: freshTemplate.name,
+          fullName: freshTemplate.fullName,
+          color: freshTemplate.color,
+          baseColor: freshTemplate.baseColor,
+          logoUrl: freshTemplate.logoUrl,
+          pitcher: freshTemplate.pitcher,
         }
       };
     }
 
-    case 'RESET_TEAM_SETTINGS':
+    case 'RESET_TEAM_SETTINGS': {
+      const freshAway = cloneTeamWithFreshIds(INITIAL_STATE.awayTeam);
+      const freshHome = cloneTeamWithFreshIds(INITIAL_STATE.homeTeam);
       return {
         ...state,
         meta: {
@@ -748,27 +1183,28 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         },
         awayTeam: {
           ...state.awayTeam,
-          lineup: INITIAL_STATE.awayTeam.lineup,
-          bench: INITIAL_STATE.awayTeam.bench,
-          name: INITIAL_STATE.awayTeam.name,
-          fullName: INITIAL_STATE.awayTeam.fullName,
-          color: INITIAL_STATE.awayTeam.color,
-          baseColor: INITIAL_STATE.awayTeam.baseColor,
-          logoUrl: INITIAL_STATE.awayTeam.logoUrl,
-          pitcher: INITIAL_STATE.awayTeam.pitcher,
+          lineup: freshAway.lineup,
+          bench: freshAway.bench,
+          name: freshAway.name,
+          fullName: freshAway.fullName,
+          color: freshAway.color,
+          baseColor: freshAway.baseColor,
+          logoUrl: freshAway.logoUrl,
+          pitcher: freshAway.pitcher,
         },
         homeTeam: {
           ...state.homeTeam,
-          lineup: INITIAL_STATE.homeTeam.lineup,
-          bench: INITIAL_STATE.homeTeam.bench,
-          name: INITIAL_STATE.homeTeam.name,
-          fullName: INITIAL_STATE.homeTeam.fullName,
-          color: INITIAL_STATE.homeTeam.color,
-          baseColor: INITIAL_STATE.homeTeam.baseColor,
-          logoUrl: INITIAL_STATE.homeTeam.logoUrl,
-          pitcher: INITIAL_STATE.homeTeam.pitcher,
+          lineup: freshHome.lineup,
+          bench: freshHome.bench,
+          name: freshHome.name,
+          fullName: freshHome.fullName,
+          color: freshHome.color,
+          baseColor: freshHome.baseColor,
+          logoUrl: freshHome.logoUrl,
+          pitcher: freshHome.pitcher,
         }
       };
+    }
 
     case 'SWAP_TEAMS':
       return {
@@ -781,49 +1217,63 @@ function baseReducer(state: GameState, action: ActionType): GameState {
 
     case 'WALK': {
       const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
+      const curPitcher = fieldingTeam.pitcher;
       const curIndex = teamObj.currentBatterIndex;
       const batter = teamObj.lineup[curIndex];
       const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
-      const curRunners = state.baseRunners || [state.bases[0] ? 'r0' : null, state.bases[1] ? 'r1' : null, state.bases[2] ? 'r2' : null];
-      let newBases = [...state.bases] as [boolean, boolean, boolean];
-      let newRunners: [string | null, string | null, string | null] = [...curRunners];
-      let runsScored = 0;
-      let scoringRunnerIds: (string | null)[] = [];
-      
-      if (newBases[0]) {
-        if (newBases[1]) {
-          if (newBases[2]) {
-            runsScored = 1;
-            scoringRunnerIds = resolveScoringRunners(teamObj, [2], state.baseRunners, curIndex);
-            newRunners = [batter ? batter.id : null, curRunners[0], curRunners[1]];
-          } else {
-            newBases[2] = true;
-            newRunners[2] = curRunners[1];
-            newRunners[1] = curRunners[0];
-            newRunners[0] = batter ? batter.id : null;
-          }
-        } else {
-          newBases[1] = true;
-          newRunners[1] = curRunners[0];
-          newRunners[0] = batter ? batter.id : null;
+
+      const rawWalk = (action as any).walkType || '四壞';
+      const walkText = rawWalk === '四球' ? '四壞' : rawWalk;
+      const isDefensiveMiscue = walkText === '失誤';
+      const isDroppedThirdStrike = walkText === '不死三振' || walkText === 'K+WP' || walkText === 'K+PB';
+      const isErrorOrPbReach = isDefensiveMiscue || walkText === 'K+PB' || walkText === '不死三振';
+      const isTrueWalk = !isDefensiveMiscue && !isDroppedThirdStrike;
+
+      const defaultWalkDest: Partial<Record<1 | 2 | 3, RunnerDestination>> = {
+        1: state.bases[0] ? 2 : 1,
+        2: state.bases[0] && state.bases[1] ? 3 : 2,
+        3: state.bases[0] && state.bases[1] && state.bases[2] ? 4 : 3
+      };
+
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        defaultWalkDest,
+        1,
+        action.runnerOutcomes,
+        {
+          fieldingPitcherId: curPitcher?.id,
+          isErrorOrPbReach,
+          isWalk: isTrueWalk
         }
-      } else {
-        newBases[0] = true;
-        newRunners[0] = batter ? batter.id : null;
-      }
+      );
+
+      const defaultRbi = (isDefensiveMiscue || isDroppedThirdStrike) ? 0 : runsScored;
+      const rbiCount = action.rbiOverride !== undefined ? action.rbiOverride : defaultRbi;
 
       const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
         teamObj,
         scoringRunnerIds,
         batter?.id,
-        runsScored, // batter gets 1 RBI if bases loaded
+        rbiCount,
         false
       );
 
-      const rawWalk = (action as any).walkType || '四壞';
-      const walkText = rawWalk === '四球' ? '四壞' : rawWalk;
-      const resultText = runsScored > 0 ? `${walkText}(1)` : walkText;
+      const resultText = rbiCount > 0 ? `${walkText}(${rbiCount})` : walkText;
       const newLineup = [...updatedLineup];
       if (newLineup[curIndex]) {
         newLineup[curIndex] = {
@@ -832,29 +1282,83 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         };
       }
 
-      const isDefensiveMiscue = walkText === 'K+WP' || walkText === 'K+PB' || walkText === '失誤';
-      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
-      const fieldingTeam = state[fieldingTeamKey];
-      const updatedFieldingTeam = isDefensiveMiscue
-        ? { ...fieldingTeam, errors: (fieldingTeam.errors || 0) + 1 }
-        : fieldingTeam;
+      const {
+        updatedFieldingTeam: statsUpdatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        outsRecorded: runnerOuts,
+        virtualOutsAdded: runnerOuts + (isErrorOrPbReach ? 1 : 0),
+        walksAdded: isTrueWalk ? 1 : 0,
+        strikeoutsAdded: isDroppedThirdStrike ? 1 : 0,
+        scoredRunners: scoredRunnersDetail,
+        effectiveRunsCap: runsScored,
+        playAdvanceForPb: 1,
+        isDirectErrorOrPbPlay: isErrorOrPbReach
+      });
 
-      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: runsScored, runs: 0 });
+      const updatedFieldingTeam = {
+        ...statsUpdatedFieldingTeam,
+        ...(isDefensiveMiscue ? { errors: (fieldingTeam.errors || 0) + 1 } : {})
+      };
+
+      const paRecord = createPlateAppearanceRecord(state, {
+        result: resultText,
+        rbi: rbiCount,
+        runs: 0,
+        runnerMovements
+      });
       if (walkText === '四壞' || walkText === '四球' || walkText === '敬遠') {
         paRecord.balls = 4;
       }
-      if (walkText === '不死三振' || walkText === 'K+WP' || walkText === 'K+PB') {
+      if (isDroppedThirdStrike) {
         paRecord.strikes = 3;
       }
       paRecord.awayScore = state.isTop ? teamObj.score + runsScored : state.awayTeam.score;
       paRecord.homeScore = !state.isTop ? teamObj.score + runsScored : state.homeTeam.score;
 
+      const totalOuts = state.outs + runnerOuts;
+      const willResetInning = totalOuts >= 3;
+
+      if (willResetInning) {
+        return {
+          ...state,
+          ...(isDroppedThirdStrike ? { strikeoutAnimationTrigger: (state.strikeoutAnimationTrigger || 0) + 1 } : {}),
+          playByPlay: [...(state.playByPlay || []), paRecord],
+          ...autoAdvanceHalfInning(
+            state,
+            runsScored,
+            newLineup,
+            undefined,
+            nextIndex
+          ),
+          [teamKey]: {
+            ...teamObj,
+            score: teamObj.score + runsScored,
+            lineup: newLineup,
+            bench: updatedBench,
+            currentBatterIndex: nextIndex,
+            inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : (
+              (teamObj.inningScores[state.inning - 1] === null || teamObj.inningScores[state.inning - 1] === undefined)
+                ? updateInningScore(teamObj, state.inning, 0)
+                : teamObj.inningScores
+            )
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
+        };
+      }
+
       return {
         ...state,
+        outs: totalOuts,
         balls: 0,
         strikes: 0,
         bases: newBases,
         baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
+        ...(isDroppedThirdStrike ? { strikeoutAnimationTrigger: (state.strikeoutAnimationTrigger || 0) + 1 } : {}),
         playByPlay: [...(state.playByPlay || []), paRecord],
         currentPaEvents: [],
         [teamKey]: {
@@ -865,30 +1369,64 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           currentBatterIndex: nextIndex,
           inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : teamObj.inningScores
         },
-        ...(isDefensiveMiscue ? { [fieldingTeamKey]: updatedFieldingTeam } : {})
+        [fieldingTeamKey]: updatedFieldingTeam
       };
     }
 
     case 'SAC_FLY': {
       const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
       const curIndex = teamObj.currentBatterIndex;
       const batter = teamObj.lineup[curIndex];
       const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
-      const willResetInning = state.outs >= 2;
 
-      const runsScored = state.bases[2] ? 1 : 0;
-      const scoringRunnerIds = runsScored > 0 ? resolveScoringRunners(teamObj, [2], state.baseRunners, curIndex) : [];
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        { 1: 1, 2: 2, 3: 4 },
+        'out',
+        action.runnerOutcomes,
+        { fieldingPitcherId: fieldingTeam.pitcher?.id }
+      );
+
+      const willResetInning = state.outs + 1 + runnerOuts >= 3;
+      const effectiveRuns = state.outs >= 2 ? 0 : runsScored;
+      const rbiCount = action.rbiOverride !== undefined ? action.rbiOverride : effectiveRuns;
 
       const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
         teamObj,
-        scoringRunnerIds,
+        effectiveRuns > 0 ? scoringRunnerIds : [],
         batter?.id,
-        runsScored, // batter gets 1 RBI
+        rbiCount,
         false
       );
 
-      const resultText = runsScored > 0 ? '犧飛(1)' : '犧飛';
+      const {
+        updatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        outsRecorded: 1 + runnerOuts,
+        scoredRunners: effectiveRuns > 0 ? scoredRunnersDetail : [],
+        effectiveRunsCap: effectiveRuns,
+        playAdvanceForPb: 1,
+        batterOutBeforePlayEnd: 1
+      });
+
+      const resultText = rbiCount > 0 ? `犧飛(${rbiCount})` : '犧飛';
       const newLineup = [...updatedLineup];
       if (newLineup[curIndex]) {
         newLineup[curIndex] = {
@@ -897,74 +1435,114 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         };
       }
 
-      const curRunners = state.baseRunners || [null, null, null];
-      const newBases: [boolean, boolean, boolean] = willResetInning ? [false, false, false] : [state.bases[0], state.bases[1], false];
-      const newRunners: [string | null, string | null, string | null] = willResetInning ? [null, null, null] : [curRunners[0], curRunners[1], null];
-
-      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: runsScored, runs: 0 });
-      paRecord.awayScore = state.isTop ? teamObj.score + runsScored : state.awayTeam.score;
-      paRecord.homeScore = !state.isTop ? teamObj.score + runsScored : state.homeTeam.score;
+      const paRecord = createPlateAppearanceRecord(state, {
+        result: resultText,
+        rbi: rbiCount,
+        runs: 0,
+        runnerMovements: state.outs >= 2 ? [] : runnerMovements
+      });
+      paRecord.awayScore = state.isTop ? teamObj.score + effectiveRuns : state.awayTeam.score;
+      paRecord.homeScore = !state.isTop ? teamObj.score + effectiveRuns : state.homeTeam.score;
 
       if (willResetInning) {
         return {
           ...state,
           playByPlay: [...(state.playByPlay || []), paRecord],
-          ...autoAdvanceHalfInning(state, runsScored, newLineup, undefined, nextIndex),
+          ...autoAdvanceHalfInning(state, effectiveRuns, newLineup, undefined, nextIndex),
           [teamKey]: {
             ...teamObj,
-            score: teamObj.score + runsScored,
+            score: teamObj.score + effectiveRuns,
             lineup: newLineup,
             bench: updatedBench,
             currentBatterIndex: nextIndex,
-            inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : (
+            inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : (
               (teamObj.inningScores[state.inning - 1] === null || teamObj.inningScores[state.inning - 1] === undefined)
                 ? updateInningScore(teamObj, state.inning, 0)
                 : teamObj.inningScores
             )
-          }
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
         };
       }
 
       return {
         ...state,
-        outs: state.outs + 1,
+        outs: state.outs + 1 + runnerOuts,
         balls: 0,
         strikes: 0,
         bases: newBases,
         baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
         playByPlay: [...(state.playByPlay || []), paRecord],
         currentPaEvents: [],
         [teamKey]: {
           ...teamObj,
-          score: teamObj.score + runsScored,
+          score: teamObj.score + effectiveRuns,
           lineup: newLineup,
           bench: updatedBench,
           currentBatterIndex: nextIndex,
-          inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : teamObj.inningScores
-        }
+          inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : teamObj.inningScores
+        },
+        [fieldingTeamKey]: updatedFieldingTeam
       };
     }
 
     case 'SAC_BUNT': {
       const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
       const curIndex = teamObj.currentBatterIndex;
       const batter = teamObj.lineup[curIndex];
       const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
-      const willResetInning = state.outs >= 2;
 
-      const runsScored = state.bases[2] ? 1 : 0;
-      const scoringRunnerIds = runsScored > 0 ? resolveScoringRunners(teamObj, [2], state.baseRunners, curIndex) : [];
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        { 1: 2, 2: 3, 3: 4 },
+        'out',
+        action.runnerOutcomes,
+        { fieldingPitcherId: fieldingTeam.pitcher?.id }
+      );
+
+      const willResetInning = state.outs + 1 + runnerOuts >= 3;
+      const effectiveRuns = state.outs >= 2 ? 0 : runsScored;
+      const rbiCount = action.rbiOverride !== undefined ? action.rbiOverride : effectiveRuns;
 
       const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
         teamObj,
-        scoringRunnerIds,
+        effectiveRuns > 0 ? scoringRunnerIds : [],
         batter?.id,
-        runsScored, // batter gets 1 RBI if runner on 3rd scores
+        rbiCount,
         false
       );
 
-      const resultText = runsScored > 0 ? '犧打(1)' : '犧打';
+      const {
+        updatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        outsRecorded: 1 + runnerOuts,
+        scoredRunners: effectiveRuns > 0 ? scoredRunnersDetail : [],
+        effectiveRunsCap: effectiveRuns,
+        playAdvanceForPb: 1,
+        batterOutBeforePlayEnd: 1
+      });
+
+      const resultText = rbiCount > 0 ? `犧打(${rbiCount})` : '犧打';
       const newLineup = [...updatedLineup];
       if (newLineup[curIndex]) {
         newLineup[curIndex] = {
@@ -973,19 +1551,506 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         };
       }
 
-      const curRunners = state.baseRunners || [null, null, null];
-      const newBases: [boolean, boolean, boolean] = willResetInning 
-        ? [false, false, false] 
-        : [false, state.bases[0], state.bases[1]];
-      const newRunners: [string | null, string | null, string | null] = willResetInning 
-        ? [null, null, null] 
-        : [null, curRunners[0], curRunners[1]];
+      const paRecord = createPlateAppearanceRecord(state, {
+        result: resultText,
+        rbi: rbiCount,
+        runs: 0,
+        runnerMovements: state.outs >= 2 ? [] : runnerMovements
+      });
+      paRecord.awayScore = state.isTop ? teamObj.score + effectiveRuns : state.awayTeam.score;
+      paRecord.homeScore = !state.isTop ? teamObj.score + effectiveRuns : state.homeTeam.score;
 
-      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: runsScored, runs: 0 });
+      if (willResetInning) {
+        return {
+          ...state,
+          playByPlay: [...(state.playByPlay || []), paRecord],
+          ...autoAdvanceHalfInning(state, effectiveRuns, newLineup, undefined, nextIndex),
+          [teamKey]: {
+            ...teamObj,
+            score: teamObj.score + effectiveRuns,
+            lineup: newLineup,
+            bench: updatedBench,
+            currentBatterIndex: nextIndex,
+            inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : (
+              (teamObj.inningScores[state.inning - 1] === null || teamObj.inningScores[state.inning - 1] === undefined)
+                ? updateInningScore(teamObj, state.inning, 0)
+                : teamObj.inningScores
+            )
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
+        };
+      }
+
+      return {
+        ...state,
+        outs: state.outs + 1 + runnerOuts,
+        balls: 0,
+        strikes: 0,
+        bases: newBases,
+        baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
+        playByPlay: [...(state.playByPlay || []), paRecord],
+        currentPaEvents: [],
+        [teamKey]: {
+          ...teamObj,
+          score: teamObj.score + effectiveRuns,
+          lineup: newLineup,
+          bench: updatedBench,
+          currentBatterIndex: nextIndex,
+          inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : teamObj.inningScores
+        },
+        [fieldingTeamKey]: updatedFieldingTeam
+      };
+    }
+
+    case 'BATTER_OUT': {
+      const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
+      const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
+      const curIndex = teamObj.currentBatterIndex;
+      const batter = teamObj.lineup[curIndex];
+      const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
+
+      const outType = (action as any).outType || '出局';
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        { 1: 1, 2: 2, 3: 3 },
+        'out',
+        action.runnerOutcomes,
+        { fieldingPitcherId: fieldingTeam.pitcher?.id }
+      );
+
+      const willResetInning = state.outs + 1 + runnerOuts >= 3;
+      const effectiveRuns = state.outs >= 2 ? 0 : runsScored;
+      const defaultRbi = runnerOuts > 0 ? 0 : effectiveRuns;
+      const rbiCount = action.rbiOverride !== undefined ? action.rbiOverride : defaultRbi;
+
+      const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
+        teamObj,
+        effectiveRuns > 0 ? scoringRunnerIds : [],
+        batter?.id,
+        rbiCount,
+        false
+      );
+
+      const isKOut = outType === '三振' || outType.includes('三振') || outType.includes('SO') || outType === 'K';
+      const {
+        updatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        outsRecorded: 1 + runnerOuts,
+        strikeoutsAdded: isKOut ? 1 : 0,
+        scoredRunners: effectiveRuns > 0 ? scoredRunnersDetail : [],
+        effectiveRunsCap: effectiveRuns,
+        playAdvanceForPb: 1,
+        batterOutBeforePlayEnd: 1
+      });
+
+      const resultText = rbiCount > 0 ? `${outType}(${rbiCount})` : outType;
+      const newLineup = [...updatedLineup];
+      if (newLineup[curIndex]) {
+        newLineup[curIndex] = {
+          ...newLineup[curIndex],
+          atBats: [...(newLineup[curIndex].atBats || []), resultText]
+        };
+      }
+
+      const paRecord = createPlateAppearanceRecord(state, {
+        result: resultText,
+        rbi: rbiCount,
+        runs: 0,
+        runnerMovements: state.outs >= 2 ? [] : runnerMovements
+      });
+      if (isKOut) {
+        paRecord.strikes = 3;
+      }
+      paRecord.awayScore = state.isTop ? teamObj.score + effectiveRuns : state.awayTeam.score;
+      paRecord.homeScore = !state.isTop ? teamObj.score + effectiveRuns : state.homeTeam.score;
+
+      if (willResetInning) {
+        return {
+          ...state,
+          playByPlay: [...(state.playByPlay || []), paRecord],
+          ...autoAdvanceHalfInning(state, effectiveRuns, newLineup, undefined, nextIndex),
+          [teamKey]: {
+            ...teamObj,
+            score: teamObj.score + effectiveRuns,
+            lineup: newLineup,
+            bench: updatedBench,
+            currentBatterIndex: nextIndex,
+            inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : (
+              (teamObj.inningScores[state.inning - 1] === null || teamObj.inningScores[state.inning - 1] === undefined)
+                ? updateInningScore(teamObj, state.inning, 0)
+                : teamObj.inningScores
+            )
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
+        };
+      }
+
+      return {
+        ...state,
+        [teamKey]: {
+          ...teamObj,
+          score: teamObj.score + effectiveRuns,
+          lineup: newLineup,
+          bench: updatedBench,
+          currentBatterIndex: nextIndex,
+          inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : teamObj.inningScores
+        },
+        [fieldingTeamKey]: updatedFieldingTeam,
+        outs: state.outs + 1 + runnerOuts,
+        balls: 0,
+        strikes: 0,
+        bases: newBases,
+        baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
+        playByPlay: [...(state.playByPlay || []), paRecord],
+        currentPaEvents: [],
+      };
+    }
+
+    case 'DOUBLE_PLAY': {
+      const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
+      const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
+      const curIndex = teamObj.currentBatterIndex;
+      const batter = teamObj.lineup[curIndex];
+      const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
+
+      // Default DP: lowest occupied base (1B preferred) is out, others stay
+      const outBase = state.bases[0] ? 1 : state.bases[1] ? 2 : state.bases[2] ? 3 : null;
+      const defaultDpDest: Partial<Record<1 | 2 | 3, RunnerDestination>> = {
+        1: outBase === 1 ? 'out' : 1,
+        2: outBase === 2 ? 'out' : 2,
+        3: outBase === 3 ? 'out' : 3
+      };
+
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        defaultDpDest,
+        'out',
+        action.runnerOutcomes,
+        { fieldingPitcherId: fieldingTeam.pitcher?.id }
+      );
+
+      const effectiveOutsAdded = 1 + (runnerOuts > 0 ? runnerOuts : (outBase && !action.runnerOutcomes ? 1 : 0));
+      const willResetInning = state.outs + effectiveOutsAdded >= 3;
+      const effectiveRuns = (state.outs >= 2 || willResetInning) ? 0 : runsScored;
+      const rbiCount = action.rbiOverride !== undefined ? action.rbiOverride : 0;
+
+      const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
+        teamObj,
+        effectiveRuns > 0 ? scoringRunnerIds : [],
+        batter?.id,
+        rbiCount,
+        false
+      );
+
+      const {
+        updatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        outsRecorded: effectiveOutsAdded,
+        scoredRunners: effectiveRuns > 0 ? scoredRunnersDetail : [],
+        effectiveRunsCap: effectiveRuns,
+        playAdvanceForPb: 1,
+        batterOutBeforePlayEnd: 1
+      });
+
+      const resultText = rbiCount > 0 ? `雙殺(${rbiCount})` : '雙殺';
+      const newLineup = [...updatedLineup];
+      if (newLineup[curIndex]) {
+        newLineup[curIndex] = {
+          ...newLineup[curIndex],
+          atBats: [...(newLineup[curIndex].atBats || []), resultText]
+        };
+      }
+
+      const paRecord = createPlateAppearanceRecord(state, {
+        result: resultText,
+        rbi: rbiCount,
+        runs: 0,
+        runnerMovements: (state.outs >= 2 || willResetInning)
+          ? runnerMovements.filter(m => m.toBase !== 4)
+          : runnerMovements
+      });
+      paRecord.awayScore = state.isTop ? teamObj.score + effectiveRuns : state.awayTeam.score;
+      paRecord.homeScore = !state.isTop ? teamObj.score + effectiveRuns : state.homeTeam.score;
+
+      if (willResetInning) {
+        return {
+          ...state,
+          playByPlay: [...(state.playByPlay || []), paRecord],
+          ...autoAdvanceHalfInning(state, effectiveRuns, newLineup, undefined, nextIndex),
+          [teamKey]: {
+            ...teamObj,
+            score: teamObj.score + effectiveRuns,
+            lineup: newLineup,
+            bench: updatedBench,
+            currentBatterIndex: nextIndex,
+            inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : (
+              (teamObj.inningScores[state.inning - 1] === null || teamObj.inningScores[state.inning - 1] === undefined)
+                ? updateInningScore(teamObj, state.inning, 0)
+                : teamObj.inningScores
+            )
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
+        };
+      }
+
+      return {
+        ...state,
+        outs: state.outs + effectiveOutsAdded,
+        balls: 0,
+        strikes: 0,
+        bases: newBases,
+        baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
+        playByPlay: [...(state.playByPlay || []), paRecord],
+        currentPaEvents: [],
+        [teamKey]: {
+          ...teamObj,
+          score: teamObj.score + effectiveRuns,
+          lineup: newLineup,
+          bench: updatedBench,
+          currentBatterIndex: nextIndex,
+          inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : teamObj.inningScores
+        },
+        [fieldingTeamKey]: updatedFieldingTeam
+      };
+    }
+
+    case 'FIELDERS_CHOICE': {
+      const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
+      const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
+      const curIndex = teamObj.currentBatterIndex;
+      const batter = teamObj.lineup[curIndex];
+      const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
+
+      // Default FC: lowest occupied base (1B preferred) is out, batter reaches 1B
+      const outBase = state.bases[0] ? 1 : state.bases[1] ? 2 : state.bases[2] ? 3 : null;
+      const defaultFcDest: Partial<Record<1 | 2 | 3, RunnerDestination>> = {
+        1: outBase === 1 ? 'out' : 2,
+        2: outBase === 2 ? 'out' : 2,
+        3: outBase === 3 ? 'out' : 3
+      };
+
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        defaultFcDest,
+        1,
+        action.runnerOutcomes,
+        {
+          fieldingPitcherId: fieldingTeam.pitcher?.id,
+          batterInheritsOutRunnerMeta: true
+        }
+      );
+
+      // On fielder's choice at least 1 out is expected if not specified
+      const effectiveOutsAdded = runnerOuts > 0 ? runnerOuts : 1;
+      const willResetInning = state.outs + effectiveOutsAdded >= 3;
+      const effectiveRuns = (state.outs >= 2 || willResetInning) ? 0 : runsScored;
+      const rbiCount = action.rbiOverride !== undefined ? action.rbiOverride : effectiveRuns;
+
+      const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
+        teamObj,
+        effectiveRuns > 0 ? scoringRunnerIds : [],
+        batter?.id,
+        rbiCount,
+        false
+      );
+
+      const {
+        updatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        outsRecorded: effectiveOutsAdded,
+        scoredRunners: effectiveRuns > 0 ? scoredRunnersDetail : [],
+        effectiveRunsCap: effectiveRuns,
+        playAdvanceForPb: 1,
+        batterOutBeforePlayEnd: 0
+      });
+
+      const resultText = rbiCount > 0 ? `野選(${rbiCount})` : '野選';
+      const newLineup = [...updatedLineup];
+      if (newLineup[curIndex]) {
+        newLineup[curIndex] = {
+          ...newLineup[curIndex],
+          atBats: [...(newLineup[curIndex].atBats || []), resultText]
+        };
+      }
+
+      const paRecord = createPlateAppearanceRecord(state, {
+        result: resultText,
+        rbi: rbiCount,
+        runs: 0,
+        runnerMovements: (state.outs >= 2 || willResetInning)
+          ? runnerMovements.filter(m => m.toBase !== 4)
+          : runnerMovements
+      });
+      paRecord.awayScore = state.isTop ? teamObj.score + effectiveRuns : state.awayTeam.score;
+      paRecord.homeScore = !state.isTop ? teamObj.score + effectiveRuns : state.homeTeam.score;
+
+      if (willResetInning) {
+        return {
+          ...state,
+          playByPlay: [...(state.playByPlay || []), paRecord],
+          ...autoAdvanceHalfInning(state, effectiveRuns, newLineup, undefined, nextIndex),
+          [teamKey]: {
+            ...teamObj,
+            score: teamObj.score + effectiveRuns,
+            lineup: newLineup,
+            bench: updatedBench,
+            currentBatterIndex: nextIndex,
+            inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : (
+              (teamObj.inningScores[state.inning - 1] === null || teamObj.inningScores[state.inning - 1] === undefined)
+                ? updateInningScore(teamObj, state.inning, 0)
+                : teamObj.inningScores
+            )
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
+        };
+      }
+
+      return {
+        ...state,
+        outs: state.outs + effectiveOutsAdded,
+        balls: 0,
+        strikes: 0,
+        bases: newBases,
+        baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
+        playByPlay: [...(state.playByPlay || []), paRecord],
+        currentPaEvents: [],
+        [teamKey]: {
+          ...teamObj,
+          score: teamObj.score + effectiveRuns,
+          lineup: newLineup,
+          bench: updatedBench,
+          currentBatterIndex: nextIndex,
+          inningScores: effectiveRuns > 0 ? updateInningScore(teamObj, state.inning, effectiveRuns) : teamObj.inningScores
+        },
+        [fieldingTeamKey]: updatedFieldingTeam
+      };
+    }
+
+    case 'SINGLE': {
+      const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
+      const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
+      const curIndex = teamObj.currentBatterIndex;
+      const batter = teamObj.lineup[curIndex];
+      const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
+
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        { 1: 2, 2: 3, 3: 4 },
+        1,
+        action.runnerOutcomes,
+        { fieldingPitcherId: fieldingTeam.pitcher?.id }
+      );
+
+      const rbiCount = action.rbiOverride !== undefined ? action.rbiOverride : runsScored;
+      const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
+        teamObj,
+        scoringRunnerIds,
+        batter?.id,
+        rbiCount,
+        false
+      );
+
+      const {
+        updatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        hitsAllowedAdded: 1,
+        outsRecorded: runnerOuts,
+        scoredRunners: scoredRunnersDetail,
+        effectiveRunsCap: runsScored,
+        playAdvanceForPb: 1
+      });
+
+      const resultText = rbiCount > 0 ? `一安(${rbiCount})` : '一安';
+      const newLineup = [...updatedLineup];
+      if (newLineup[curIndex]) {
+        newLineup[curIndex] = {
+          ...newLineup[curIndex],
+          atBats: [...(newLineup[curIndex].atBats || []), resultText]
+        };
+      }
+
+      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: rbiCount, runs: 0, runnerMovements });
       paRecord.awayScore = state.isTop ? teamObj.score + runsScored : state.awayTeam.score;
       paRecord.homeScore = !state.isTop ? teamObj.score + runsScored : state.homeTeam.score;
 
-      if (willResetInning) {
+      const totalOuts = state.outs + runnerOuts;
+      if (totalOuts >= 3) {
         return {
           ...state,
           playByPlay: [...(state.playByPlay || []), paRecord],
@@ -993,6 +2058,7 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           [teamKey]: {
             ...teamObj,
             score: teamObj.score + runsScored,
+            hits: teamObj.hits + 1,
             lineup: newLineup,
             bench: updatedBench,
             currentBatterIndex: nextIndex,
@@ -1001,119 +2067,21 @@ function baseReducer(state: GameState, action: ActionType): GameState {
                 ? updateInningScore(teamObj, state.inning, 0)
                 : teamObj.inningScores
             )
-          }
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
         };
       }
 
       return {
         ...state,
-        outs: state.outs + 1,
+        outs: totalOuts,
         balls: 0,
         strikes: 0,
         bases: newBases,
         baseRunners: newRunners,
-        playByPlay: [...(state.playByPlay || []), paRecord],
-        currentPaEvents: [],
-        [teamKey]: {
-          ...teamObj,
-          score: teamObj.score + runsScored,
-          lineup: newLineup,
-          bench: updatedBench,
-          currentBatterIndex: nextIndex,
-          inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : teamObj.inningScores
-        }
-      };
-    }
-
-    case 'BATTER_OUT': {
-      const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
-      const teamObj = state[teamKey];
-      const curIndex = teamObj.currentBatterIndex;
-      const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
-      
-      const willResetInning = state.outs >= 2;
-
-      const resultText = (action as any).outType || '出局';
-
-      const newLineup = [...teamObj.lineup];
-      if (newLineup[curIndex]) {
-        newLineup[curIndex] = {
-          ...newLineup[curIndex],
-          atBats: [...(newLineup[curIndex].atBats || []), resultText]
-        };
-      }
-
-      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: 0, runs: 0 });
-      if (resultText === '三振' || resultText.includes('三振') || resultText.includes('SO') || resultText.includes('K')) {
-        paRecord.strikes = 3;
-      }
-
-      if (willResetInning) {
-        return {
-          ...state,
-          playByPlay: [...(state.playByPlay || []), paRecord],
-          ...autoAdvanceHalfInning(state, 0, newLineup, undefined, nextIndex)
-        };
-      }
-
-      return {
-        ...state,
-        [teamKey]: {
-          ...teamObj,
-          lineup: newLineup,
-          currentBatterIndex: nextIndex
-        },
-        outs: state.outs + 1,
-        balls: 0,
-        strikes: 0,
-        bases: state.bases,
-        baseRunners: state.baseRunners,
-        playByPlay: [...(state.playByPlay || []), paRecord],
-        currentPaEvents: [],
-      };
-    }
-
-    case 'SINGLE': {
-      const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
-      const teamObj = state[teamKey];
-      const curIndex = teamObj.currentBatterIndex;
-      const batter = teamObj.lineup[curIndex];
-      const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
-
-      const runsScored = state.bases[2] ? 1 : 0;
-      const scoringRunnerIds = runsScored > 0 ? resolveScoringRunners(teamObj, [2], state.baseRunners, curIndex) : [];
-
-      const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
-        teamObj,
-        scoringRunnerIds,
-        batter?.id,
-        runsScored, // batter gets 1 RBI
-        false
-      );
-
-      const resultText = runsScored > 0 ? '一安(1)' : '一安';
-      const newLineup = [...updatedLineup];
-      if (newLineup[curIndex]) {
-        newLineup[curIndex] = {
-          ...newLineup[curIndex],
-          atBats: [...(newLineup[curIndex].atBats || []), resultText]
-        };
-      }
-
-      const curRunners = state.baseRunners || [null, null, null];
-      const newBases: [boolean, boolean, boolean] = [true, state.bases[0], state.bases[1]];
-      const newRunners: [string | null, string | null, string | null] = [batter?.id || null, curRunners[0], curRunners[1]];
-
-      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: runsScored, runs: 0 });
-      paRecord.awayScore = state.isTop ? teamObj.score + runsScored : state.awayTeam.score;
-      paRecord.homeScore = !state.isTop ? teamObj.score + runsScored : state.homeTeam.score;
-
-      return {
-        ...state,
-        balls: 0,
-        strikes: 0,
-        bases: newBases,
-        baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
         playByPlay: [...(state.playByPlay || []), paRecord],
         currentPaEvents: [],
         [teamKey]: { 
@@ -1124,32 +2092,62 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           bench: updatedBench,
           currentBatterIndex: nextIndex,
           inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : teamObj.inningScores
-        }
+        },
+        [fieldingTeamKey]: updatedFieldingTeam
       };
     }
 
     case 'DOUBLE': {
       const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
       const curIndex = teamObj.currentBatterIndex;
       const batter = teamObj.lineup[curIndex];
       const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
 
-      const scoringBases: (0 | 1 | 2)[] = [];
-      if (state.bases[2]) scoringBases.push(2);
-      if (state.bases[1]) scoringBases.push(1);
-      const runsScored = scoringBases.length;
-      const scoringRunnerIds = resolveScoringRunners(teamObj, scoringBases, state.baseRunners, curIndex);
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        { 1: 3, 2: 4, 3: 4 },
+        2,
+        action.runnerOutcomes,
+        { fieldingPitcherId: fieldingTeam.pitcher?.id }
+      );
 
+      const rbiCount = action.rbiOverride !== undefined ? action.rbiOverride : runsScored;
       const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
         teamObj,
         scoringRunnerIds,
         batter?.id,
-        runsScored, // batter gets runsScored RBIs
+        rbiCount,
         false
       );
 
-      const resultText = runsScored > 0 ? `二安(${runsScored})` : '二安';
+      const {
+        updatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        hitsAllowedAdded: 1,
+        outsRecorded: runnerOuts,
+        scoredRunners: scoredRunnersDetail,
+        effectiveRunsCap: runsScored,
+        playAdvanceForPb: 2
+      });
+
+      const resultText = rbiCount > 0 ? `二安(${rbiCount})` : '二安';
       const newLineup = [...updatedLineup];
       if (newLineup[curIndex]) {
         newLineup[curIndex] = {
@@ -1158,20 +2156,43 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         };
       }
 
-      const curRunners = state.baseRunners || [null, null, null];
-      const newBases: [boolean, boolean, boolean] = [false, true, state.bases[0]];
-      const newRunners: [string | null, string | null, string | null] = [null, batter?.id || null, curRunners[0]];
-
-      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: runsScored, runs: 0 });
+      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: rbiCount, runs: 0, runnerMovements });
       paRecord.awayScore = state.isTop ? teamObj.score + runsScored : state.awayTeam.score;
       paRecord.homeScore = !state.isTop ? teamObj.score + runsScored : state.homeTeam.score;
 
+      const totalOuts = state.outs + runnerOuts;
+      if (totalOuts >= 3) {
+        return {
+          ...state,
+          playByPlay: [...(state.playByPlay || []), paRecord],
+          ...autoAdvanceHalfInning(state, runsScored, newLineup, undefined, nextIndex),
+          [teamKey]: {
+            ...teamObj,
+            score: teamObj.score + runsScored,
+            hits: teamObj.hits + 1,
+            lineup: newLineup,
+            bench: updatedBench,
+            currentBatterIndex: nextIndex,
+            inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : (
+              (teamObj.inningScores[state.inning - 1] === null || teamObj.inningScores[state.inning - 1] === undefined)
+                ? updateInningScore(teamObj, state.inning, 0)
+                : teamObj.inningScores
+            )
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
+        };
+      }
+
       return {
         ...state,
+        outs: totalOuts,
         balls: 0,
         strikes: 0,
         bases: newBases,
         baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
         playByPlay: [...(state.playByPlay || []), paRecord],
         currentPaEvents: [],
         [teamKey]: { 
@@ -1182,33 +2203,62 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           bench: updatedBench,
           currentBatterIndex: nextIndex,
           inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : teamObj.inningScores
-        }
+        },
+        [fieldingTeamKey]: updatedFieldingTeam
       };
     }
 
     case 'TRIPLE': {
       const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
       const curIndex = teamObj.currentBatterIndex;
       const batter = teamObj.lineup[curIndex];
       const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
 
-      const scoringBases: (0 | 1 | 2)[] = [];
-      if (state.bases[2]) scoringBases.push(2);
-      if (state.bases[1]) scoringBases.push(1);
-      if (state.bases[0]) scoringBases.push(0);
-      const runsScored = scoringBases.length;
-      const scoringRunnerIds = resolveScoringRunners(teamObj, scoringBases, state.baseRunners, curIndex);
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        { 1: 4, 2: 4, 3: 4 },
+        3,
+        action.runnerOutcomes,
+        { fieldingPitcherId: fieldingTeam.pitcher?.id }
+      );
 
+      const rbiCount = action.rbiOverride !== undefined ? action.rbiOverride : runsScored;
       const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
         teamObj,
         scoringRunnerIds,
         batter?.id,
-        runsScored, // batter gets runsScored RBIs
+        rbiCount,
         false
       );
 
-      const resultText = runsScored > 0 ? `三安(${runsScored})` : '三安';
+      const {
+        updatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        hitsAllowedAdded: 1,
+        outsRecorded: runnerOuts,
+        scoredRunners: scoredRunnersDetail,
+        effectiveRunsCap: runsScored,
+        playAdvanceForPb: 3
+      });
+
+      const resultText = rbiCount > 0 ? `三安(${rbiCount})` : '三安';
       const newLineup = [...updatedLineup];
       if (newLineup[curIndex]) {
         newLineup[curIndex] = {
@@ -1217,19 +2267,43 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         };
       }
 
-      const newBases: [boolean, boolean, boolean] = [false, false, true];
-      const newRunners: [string | null, string | null, string | null] = [null, null, batter?.id || null];
-
-      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: runsScored, runs: 0 });
+      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: rbiCount, runs: 0, runnerMovements });
       paRecord.awayScore = state.isTop ? teamObj.score + runsScored : state.awayTeam.score;
       paRecord.homeScore = !state.isTop ? teamObj.score + runsScored : state.homeTeam.score;
 
+      const totalOuts = state.outs + runnerOuts;
+      if (totalOuts >= 3) {
+        return {
+          ...state,
+          playByPlay: [...(state.playByPlay || []), paRecord],
+          ...autoAdvanceHalfInning(state, runsScored, newLineup, undefined, nextIndex),
+          [teamKey]: {
+            ...teamObj,
+            score: teamObj.score + runsScored,
+            hits: teamObj.hits + 1,
+            lineup: newLineup,
+            bench: updatedBench,
+            currentBatterIndex: nextIndex,
+            inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : (
+              (teamObj.inningScores[state.inning - 1] === null || teamObj.inningScores[state.inning - 1] === undefined)
+                ? updateInningScore(teamObj, state.inning, 0)
+                : teamObj.inningScores
+            )
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
+        };
+      }
+
       return {
         ...state,
+        outs: totalOuts,
         balls: 0,
         strikes: 0,
         bases: newBases,
         baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
         playByPlay: [...(state.playByPlay || []), paRecord],
         currentPaEvents: [],
         [teamKey]: { 
@@ -1240,24 +2314,37 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           bench: updatedBench,
           currentBatterIndex: nextIndex,
           inningScores: runsScored > 0 ? updateInningScore(teamObj, state.inning, runsScored) : teamObj.inningScores
-        }
+        },
+        [fieldingTeamKey]: updatedFieldingTeam
       };
     }
 
     case 'HOME_RUN': {
       const teamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       const teamObj = state[teamKey];
+      const fieldingTeam = state[fieldingTeamKey];
       const curIndex = teamObj.currentBatterIndex;
       const batter = teamObj.lineup[curIndex];
       const nextIndex = teamObj.lineup.length > 0 ? (curIndex + 1) % teamObj.lineup.length : curIndex;
 
-      const scoringBases: (0 | 1 | 2)[] = [];
-      if (state.bases[2]) scoringBases.push(2);
-      if (state.bases[1]) scoringBases.push(1);
-      if (state.bases[0]) scoringBases.push(0);
-      const runnersOnBase = scoringBases.length;
+      const {
+        runsScored: runnerRuns,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        teamObj,
+        curIndex,
+        batter,
+        { 1: 4, 2: 4, 3: 4 },
+        4,
+        undefined,
+        { fieldingPitcherId: fieldingTeam.pitcher?.id }
+      );
+      const runnersOnBase = runnerRuns;
       const runsScored = runnersOnBase + 1;
-      const scoringRunnerIds = resolveScoringRunners(teamObj, scoringBases, state.baseRunners, curIndex);
 
       const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
         teamObj,
@@ -1266,6 +2353,14 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         runsScored, // batter gets all runs as RBI
         true // batter scored +1 run!
       );
+
+      const { updatedFieldingTeam } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        hitsAllowedAdded: 1,
+        scoredRunners: scoredRunnersDetail,
+        batterScored: true,
+        effectiveRunsCap: runsScored,
+        playAdvanceForPb: 4
+      });
 
       let animationType: 'homerun' | '2-run-homer' | '3-run-homer' | 'grand-slam' = 'homerun';
       if (runnersOnBase === 1) animationType = '2-run-homer';
@@ -1283,7 +2378,7 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         };
       }
 
-      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: runsScored, runs: 1 });
+      const paRecord = createPlateAppearanceRecord(state, { result: resultText, rbi: runsScored, runs: 1, runnerMovements });
       paRecord.awayScore = state.isTop ? teamObj.score + runsScored : state.awayTeam.score;
       paRecord.homeScore = !state.isTop ? teamObj.score + runsScored : state.homeTeam.score;
 
@@ -1293,6 +2388,7 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         strikes: 0,
         bases: [false, false, false],
         baseRunners: [null, null, null],
+        baseRunnerMeta: [null, null, null],
         playByPlay: [...(state.playByPlay || []), paRecord],
         currentPaEvents: [],
         [teamKey]: { 
@@ -1304,6 +2400,7 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           currentBatterIndex: nextIndex,
           inningScores: updateInningScore(teamObj, state.inning, runsScored)
         },
+        [fieldingTeamKey]: updatedFieldingTeam,
         animation: {
           type: animationType,
           playerName,
@@ -1320,59 +2417,93 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       const battingTeam = state[battingTeamKey];
       const fieldingTeam = state[fieldingTeamKey];
-      const curRunners = state.baseRunners || [null, null, null];
-      
-      let newBases = [...state.bases] as [boolean, boolean, boolean];
-      let newRunners = [...curRunners] as [string | null, string | null, string | null];
-      let runsScored = 0;
-      let scoringRunnerIds: (string | null)[] = [];
-      
-      if (newBases[2]) {
-        runsScored = 1;
-        scoringRunnerIds = resolveScoringRunners(battingTeam, [2], state.baseRunners, battingTeam.currentBatterIndex);
-        newBases[2] = false;
-        newRunners[2] = null;
-      }
-      if (newBases[1]) {
-        newBases[2] = true;
-        newRunners[2] = newRunners[1];
-        newBases[1] = false;
-        newRunners[1] = null;
-      }
-      if (newBases[0]) {
-        newBases[1] = true;
-        newRunners[1] = newRunners[0];
-        newBases[0] = false;
-        newRunners[0] = null;
-      }
+      const curIndex = battingTeam.currentBatterIndex;
+      const isPb = action.subType === 'PB';
 
-      // Track in-PA events: WP, PB, or BK
-      const eventLabel = action.subType === 'BK' 
+      const {
+        newBases,
+        newRunners,
+        newRunnerMeta,
+        runsScored,
+        runnerOuts,
+        scoringRunnerIds,
+        runnerMovements,
+        scoredRunnersDetail
+      } = resolveBasePlayRunners(
+        state,
+        battingTeam,
+        curIndex,
+        undefined,
+        { 1: 2, 2: 3, 3: 4 },
+        'out', // batter does not take a base on WP/PB/BK
+        action.runnerOutcomes,
+        { fieldingPitcherId: fieldingTeam.pitcher?.id, isPassedBall: isPb }
+      );
+
+      // Track in-PA events: WP, PB, or BK + runner movement summary
+      const baseEventLabel = action.subType === 'BK' 
         ? '投手犯規 (BK)' 
-        : action.subType === 'PB' 
+        : isPb 
           ? '捕逸 (PB)' 
           : '暴投 (WP)';
+      const eventLabel = runnerMovements.length > 0
+        ? `${baseEventLabel}（${runnerMovements.map(formatRunnerMovementZh).join('、')}）`
+        : baseEventLabel;
       const updatedPaEvents = [...(state.currentPaEvents || []), eventLabel];
 
-      // Note: Official baseball rules (Rule 9.12) state that Wild Pitch (WP) and Passed Ball (PB)
-      // do NOT count as defensive fielding errors (E), though they are tracked in PA events.
-      const updatedFieldingTeam = {
-        ...fieldingTeam
-      };
+      // Official baseball rules (Rule 9.12): WP and PB do NOT count as defensive fielding errors (E)
+      // Official baseball rules (Rule 9.16(a)): PB runs are unearned; WP/BK runs are pitcher's responsibility
+      const {
+        updatedFieldingTeam,
+        nextInningVirtualOuts,
+        nextPitcherVirtualOuts
+      } = applyPitchingPlayToTeam(state, fieldingTeam, {
+        outsRecorded: runnerOuts,
+        scoredRunners: scoredRunnersDetail,
+        effectiveRunsCap: runsScored,
+        playAdvanceForPb: isPb ? 0 : 1,
+        isDirectErrorOrPbPlay: isPb
+      });
 
-      if (runsScored > 0) {
-        const { lineup: updatedLineup, bench: updatedBench } = recordTeamScoring(
-          battingTeam,
-          scoringRunnerIds,
-          undefined, // no batter RBI on wild pitch / passed ball
-          0,
-          false
-        );
+      const { lineup: updatedLineup, bench: updatedBench } = runsScored > 0
+        ? recordTeamScoring(
+            battingTeam,
+            scoringRunnerIds,
+            undefined, // no batter RBI on wild pitch / passed ball / balk
+            0,
+            false
+          )
+        : { lineup: battingTeam.lineup, bench: battingTeam.bench };
 
+      const totalOuts = state.outs + runnerOuts;
+      if (totalOuts >= 3) {
         return {
           ...state,
+          ...autoAdvanceHalfInning(state, runsScored, updatedLineup),
+          [battingTeamKey]: {
+            ...battingTeam,
+            score: battingTeam.score + runsScored,
+            lineup: updatedLineup,
+            bench: updatedBench,
+            inningScores: runsScored > 0 ? updateInningScore(battingTeam, state.inning, runsScored) : (
+              (battingTeam.inningScores[state.inning - 1] === null || battingTeam.inningScores[state.inning - 1] === undefined)
+                ? updateInningScore(battingTeam, state.inning, 0)
+                : battingTeam.inningScores
+            )
+          },
+          [fieldingTeamKey]: updatedFieldingTeam
+        };
+      }
+
+      if (runsScored > 0) {
+        return {
+          ...state,
+          outs: totalOuts,
           bases: newBases,
           baseRunners: newRunners,
+          baseRunnerMeta: newRunnerMeta,
+          inningVirtualOuts: nextInningVirtualOuts,
+          pitcherVirtualOuts: nextPitcherVirtualOuts,
           currentPaEvents: updatedPaEvents,
           [battingTeamKey]: {
             ...battingTeam,
@@ -1387,8 +2518,12 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       
       return {
         ...state,
+        outs: totalOuts,
         bases: newBases,
         baseRunners: newRunners,
+        baseRunnerMeta: newRunnerMeta,
+        inningVirtualOuts: nextInningVirtualOuts,
+        pitcherVirtualOuts: nextPitcherVirtualOuts,
         currentPaEvents: updatedPaEvents,
         [fieldingTeamKey]: updatedFieldingTeam
       };
@@ -1433,7 +2568,11 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         },
         isTop: !state.isTop, 
         inning: state.isTop ? state.inning : state.inning + 1,
-        balls: 0, strikes: 0, outs: 0, bases: [false, false, false],
+        balls: 0, strikes: 0, outs: 0, bases: [false, false, false], baseRunners: [null, null, null],
+        baseRunnerMeta: [null, null, null],
+        inningVirtualOuts: 0,
+        pitcherVirtualOuts: 0,
+        currentPaEvents: [],
         isTimerRunning: false,
         timer: state.initialTimer || 20
       };
@@ -1441,7 +2580,9 @@ function baseReducer(state: GameState, action: ActionType): GameState {
 
     case 'THREE_UP_THREE_DOWN': {
       const currentTeamKey = state.isTop ? 'awayTeam' : 'homeTeam';
+      const fieldingTeamKey = state.isTop ? 'homeTeam' : 'awayTeam';
       const currentTeamObj = state[currentTeamKey];
+      const fieldingTeamObj = state[fieldingTeamKey];
       const currentInningIdx = state.inning - 1;
       
       const newInningScores = [...currentTeamObj.inningScores];
@@ -1454,6 +2595,12 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       const nextIndex = currentTeamObj.lineup.length > 0 
         ? (currentTeamObj.currentBatterIndex + remainingOuts) % currentTeamObj.lineup.length
         : currentTeamObj.currentBatterIndex;
+
+      const curPitcher = fieldingTeamObj.pitcher;
+      const updatedPitcher = curPitcher ? {
+        ...curPitcher,
+        inningsPitched: formatOutsToIp(parseIpOuts(curPitcher.inningsPitched) + remainingOuts)
+      } : curPitcher;
       
       return { 
         ...state, 
@@ -1462,15 +2609,26 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           currentBatterIndex: nextIndex,
           inningScores: newInningScores
         },
+        ...(updatedPitcher ? {
+          [fieldingTeamKey]: {
+            ...fieldingTeamObj,
+            pitcher: updatedPitcher
+          }
+        } : {}),
         isTop: !state.isTop, 
         inning: state.isTop ? state.inning : state.inning + 1,
-        balls: 0, strikes: 0, outs: 0, bases: [false, false, false],
+        balls: 0, strikes: 0, outs: 0, bases: [false, false, false], baseRunners: [null, null, null],
+        baseRunnerMeta: [null, null, null],
+        inningVirtualOuts: 0,
+        pitcherVirtualOuts: 0,
+        currentPaEvents: [],
         isTimerRunning: false,
         timer: state.initialTimer || 20
       };
     }
 
     case 'PREVIOUS_HALF_INNING':
+      if (state.inning <= 1 && state.isTop) return state;
       return {
         ...state,
         isTop: !state.isTop,
@@ -1595,8 +2753,6 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       };
 
       const newHistory = [...(teamObj.pitcherHistory || []), outgoingPitcher];
-      const newBench = [...teamObj.bench];
-      newBench[action.benchIndex] = { ...outgoingPitcher, position: 'BN' };
 
       const newPitcher: Player = {
         ...incomingPitcher,
@@ -1628,15 +2784,45 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         };
       }
 
+      const newBench = [...teamObj.bench];
+      newBench[action.benchIndex] = {
+        ...outgoingPitcher,
+        id: createUniqueId('b'),
+        position: 'BN'
+      };
+
+      const subRecord = createSubstitutionRecord(state, {
+        subType: 'pitcher_change',
+        team: action.team === 'home' ? 'home' : 'away',
+        teamName: teamObj.name || (action.team === 'home' ? '主隊' : '客隊'),
+        outgoingName: teamObj.pitcher?.name || '---',
+        outgoingNumber: teamObj.pitcher?.number || '--',
+        incomingName: incomingPitcher.name || '---',
+        incomingNumber: incomingPitcher.number || '--',
+        orderIndex: typeof action.lineupIndex === 'number' && action.lineupIndex >= 0 ? action.lineupIndex + 1 : undefined,
+        position: 'P'
+      });
+
+      const dedupedTeam = deduplicateTeamPlayers({
+        ...teamObj,
+        pitcher: newPitcher,
+        pitcherHistory: newHistory,
+        bench: newBench,
+        lineup: newLineup
+      });
+
+      const oldOutgoingId = outgoingPitcher.id;
+      const newOutgoingId = dedupedTeam.pitcherHistory?.[dedupedTeam.pitcherHistory.length - 1]?.id;
+      const updatedBaseRunnerMeta = (oldOutgoingId && newOutgoingId && oldOutgoingId !== newOutgoingId && state.baseRunnerMeta)
+        ? state.baseRunnerMeta.map(m => (m && m.pitcherId === oldOutgoingId ? { ...m, pitcherId: newOutgoingId } : m)) as [RunnerBaseMeta | null, RunnerBaseMeta | null, RunnerBaseMeta | null]
+        : state.baseRunnerMeta;
+
       return {
         ...state,
-        [teamKey]: {
-          ...teamObj,
-          pitcher: newPitcher,
-          pitcherHistory: newHistory,
-          bench: newBench,
-          lineup: newLineup
-        }
+        ...(isPitchingNow ? { pitcherVirtualOuts: state.outs } : {}),
+        ...(updatedBaseRunnerMeta ? { baseRunnerMeta: updatedBaseRunnerMeta } : {}),
+        playByPlay: [...(state.playByPlay || []), subRecord],
+        [teamKey]: dedupedTeam
       };
     }
 
@@ -1653,11 +2839,30 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       if (action.field) {
         if (action.field === 'pitcher' && action.value) {
           const cur = state[teamKey].pitcher;
-          const newHistory = (cur && cur.name && cur.name !== action.value.name)
+          const isPitcherChanged = cur && cur.name && cur.name !== action.value.name;
+          const newHistory = isPitcherChanged
             ? [...(state[teamKey].pitcherHistory || []), { ...cur, isStarter: !(state[teamKey].pitcherHistory && state[teamKey].pitcherHistory.length > 0) }]
             : (state[teamKey].pitcherHistory || []);
+          const nextPlayByPlay = isPitcherChanged && hasGameActivity(state)
+            ? [
+                ...(state.playByPlay || []),
+                createSubstitutionRecord(state, {
+                  subType: 'pitcher_change',
+                  team: action.team === 'home' ? 'home' : 'away',
+                  teamName: state[teamKey].name || (action.team === 'home' ? '主隊' : '客隊'),
+                  outgoingName: cur.name || '---',
+                  outgoingNumber: cur.number || '--',
+                  incomingName: action.value.name || '---',
+                  incomingNumber: action.value.number || '--',
+                  position: 'P'
+                })
+              ]
+            : state.playByPlay;
+          const isPitchingNow = action.team === 'home' ? state.isTop : !state.isTop;
           return {
             ...state,
+            ...(isPitcherChanged && isPitchingNow ? { pitcherVirtualOuts: state.outs } : {}),
+            playByPlay: nextPlayByPlay,
             [teamKey]: {
               ...state[teamKey],
               pitcher: action.value,
@@ -1677,6 +2882,7 @@ function baseReducer(state: GameState, action: ActionType): GameState {
 
     case 'APPLY_TEAM_CONFIG': {
       const teamKey = action.team === 'home' ? 'homeTeam' : 'awayTeam';
+      const prevTeam = state[teamKey];
       const newConfig = { ...action.config };
       if (newConfig.pitcher) {
         const count = getPitcherCount(newConfig.pitcher);
@@ -1686,12 +2892,74 @@ function baseReducer(state: GameState, action: ActionType): GameState {
           stat: String(count)
         };
       }
-      if (newConfig.lineup.length > 0 && newConfig.currentBatterIndex >= newConfig.lineup.length) {
+      if (newConfig.lineup && newConfig.lineup.length > 0 && newConfig.currentBatterIndex !== undefined && newConfig.currentBatterIndex >= newConfig.lineup.length) {
         newConfig.currentBatterIndex = newConfig.lineup.length - 1;
       }
+
+      let addedSubRecords: PlateAppearanceRecord[] = [];
+      if (hasGameActivity(state)) {
+        // Detect pitcher change made via TeamEditor
+        if (
+          newConfig.pitcher &&
+          prevTeam.pitcher &&
+          newConfig.pitcher.name &&
+          prevTeam.pitcher.name &&
+          (newConfig.pitcher.name !== prevTeam.pitcher.name || newConfig.pitcher.number !== prevTeam.pitcher.number)
+        ) {
+          addedSubRecords.push(
+            createSubstitutionRecord(state, {
+              subType: 'pitcher_change',
+              team: action.team === 'home' ? 'home' : 'away',
+              teamName: newConfig.name || prevTeam.name || (action.team === 'home' ? '主隊' : '客隊'),
+              outgoingName: prevTeam.pitcher.name || '---',
+              outgoingNumber: prevTeam.pitcher.number || '--',
+              incomingName: newConfig.pitcher.name || '---',
+              incomingNumber: newConfig.pitcher.number || '--',
+              position: 'P'
+            })
+          );
+        }
+
+        // Detect bench -> lineup substitutions made via TeamEditor
+        if (newConfig.lineup) {
+          const prevBenchIds = new Set(prevTeam.bench.map(bp => bp.id));
+          const newLineupIds = new Set(newConfig.lineup.map(lp => lp.id));
+          newConfig.lineup.forEach((newPlayer, idx) => {
+            const oldPlayer = prevTeam.lineup[idx];
+            if (oldPlayer && oldPlayer.id !== newPlayer.id && prevBenchIds.has(newPlayer.id) && !newLineupIds.has(oldPlayer.id)) {
+              addedSubRecords.push(
+                createSubstitutionRecord(state, {
+                  subType: 'pinch_hit',
+                  team: action.team === 'home' ? 'home' : 'away',
+                  teamName: newConfig.name || prevTeam.name || (action.team === 'home' ? '主隊' : '客隊'),
+                  outgoingName: oldPlayer.name || '---',
+                  outgoingNumber: oldPlayer.number || '--',
+                  incomingName: newPlayer.name || '---',
+                  incomingNumber: newPlayer.number || '--',
+                  orderIndex: idx + 1,
+                  position: newPlayer.position || 'PH'
+                })
+              );
+            }
+          });
+        }
+      }
+
+      const isPitcherChanged = Boolean(
+        newConfig.pitcher &&
+        prevTeam.pitcher &&
+        (
+          (newConfig.pitcher.id && prevTeam.pitcher.id && newConfig.pitcher.id !== prevTeam.pitcher.id) ||
+          (newConfig.pitcher.name && prevTeam.pitcher.name && newConfig.pitcher.name !== prevTeam.pitcher.name)
+        )
+      );
+      const isPitchingNow = action.team === 'home' ? state.isTop : !state.isTop;
+
       return { 
         ...state, 
-        [teamKey]: { ...state[teamKey], ...newConfig },
+        ...(isPitcherChanged && isPitchingNow ? { pitcherVirtualOuts: state.outs } : {}),
+        playByPlay: addedSubRecords.length > 0 ? [...(state.playByPlay || []), ...addedSubRecords] : state.playByPlay,
+        [teamKey]: deduplicateTeamPlayers({ ...prevTeam, ...newConfig }),
         meta: { ...state.meta, settingsVersion: (state.meta.settingsVersion || 0) + 1 }
       };
     }
@@ -1849,8 +3117,25 @@ function baseReducer(state: GameState, action: ActionType): GameState {
       if (!player) return state;
       const newBench = state[tKey].bench.filter((_, i) => i !== action.index);
       const newLineup = [...state[tKey].lineup, { ...player, position: 'PH' }];
+      const nextPbp = hasGameActivity(state)
+        ? [
+            ...(state.playByPlay || []),
+            createSubstitutionRecord(state, {
+              subType: 'lineup_sub',
+              team: action.team === 'home' ? 'home' : 'away',
+              teamName: state[tKey].name || (action.team === 'home' ? '主隊' : '客隊'),
+              outgoingName: '',
+              outgoingNumber: '',
+              incomingName: player.name || '---',
+              incomingNumber: player.number || '--',
+              orderIndex: newLineup.length,
+              position: 'PH'
+            })
+          ]
+        : state.playByPlay;
       return {
         ...state,
+        playByPlay: nextPbp,
         [tKey]: { ...state[tKey], lineup: newLineup, bench: newBench }
       };
     }
@@ -1880,7 +3165,7 @@ function baseReducer(state: GameState, action: ActionType): GameState {
     case 'ADD_PLAYER_TO_BENCH': {
       const tKey = action.team === 'home' ? 'homeTeam' : 'awayTeam';
       const newPlayer: Player = {
-        id: Math.random().toString(36).substring(2, 9),
+        id: createUniqueId('b'),
         name: action.player?.name || `Bench ${state[tKey].bench.length + 1}`,
         number: action.player?.number || '00',
         stat: action.player?.stat || '.000',
@@ -1940,6 +3225,113 @@ function baseReducer(state: GameState, action: ActionType): GameState {
 
       newLineup[action.lineupIndex] = substitutedPlayer;
       newBench[action.benchIndex] = { ...lineupPlayer, position: 'BN', previousPlayers: undefined };
+
+      const subRecord = createSubstitutionRecord(state, {
+        subType: 'pinch_hit',
+        team: action.team === 'home' ? 'home' : 'away',
+        teamName: state[tKey].name || (action.team === 'home' ? '主隊' : '客隊'),
+        outgoingName: lineupPlayer.name || '---',
+        outgoingNumber: lineupPlayer.number || '--',
+        incomingName: benchPlayer.name || '---',
+        incomingNumber: benchPlayer.number || '--',
+        orderIndex: action.lineupIndex + 1,
+        position: 'PH'
+      });
+
+      const isBattingTeam = (action.team === 'away' && state.isTop) || (action.team === 'home' && !state.isTop);
+      const updatedBaseRunners = isBattingTeam && state.baseRunners
+        ? state.baseRunners.map(id => (id === lineupPlayer.id ? benchPlayer.id : id)) as [string | null, string | null, string | null]
+        : state.baseRunners;
+
+      return {
+        ...state,
+        baseRunners: updatedBaseRunners,
+        playByPlay: [...(state.playByPlay || []), subRecord],
+        [tKey]: { ...state[tKey], lineup: newLineup, bench: newBench }
+      };
+    }
+
+    case 'SWAP_PLAYERS': {
+      const tKey = action.team === 'home' ? 'homeTeam' : 'awayTeam';
+      const { list1, index1, list2, index2 } = action;
+      if (list1 === list2 && index1 === index2) return state;
+
+      // Cross-list swap (lineup <-> bench): preserve full pinch-hit history & play-by-play
+      if (list1 !== list2) {
+        const lineupIndex = list1 === 'lineup' ? index1 : index2;
+        const benchIndex = list1 === 'bench' ? index1 : index2;
+        const lineupPlayer = state[tKey].lineup[lineupIndex];
+        const benchPlayer = state[tKey].bench[benchIndex];
+        if (!lineupPlayer || !benchPlayer) return state;
+
+        const newLineup = [...state[tKey].lineup];
+        const newBench = [...state[tKey].bench];
+
+        const prevPlayers = lineupPlayer.previousPlayers && lineupPlayer.previousPlayers.length > 0
+          ? [...lineupPlayer.previousPlayers, { ...lineupPlayer, previousPlayers: undefined, isStarter: false }]
+          : [{ ...lineupPlayer, previousPlayers: undefined, isStarter: true }];
+
+        newLineup[lineupIndex] = {
+          ...benchPlayer,
+          position: 'PH',
+          isStarter: false,
+          previousPlayers: prevPlayers
+        };
+        newBench[benchIndex] = { ...lineupPlayer, position: 'BN', previousPlayers: undefined };
+
+        const subRecord = createSubstitutionRecord(state, {
+          subType: 'pinch_hit',
+          team: action.team === 'home' ? 'home' : 'away',
+          teamName: state[tKey].name || (action.team === 'home' ? '主隊' : '客隊'),
+          outgoingName: lineupPlayer.name || '---',
+          outgoingNumber: lineupPlayer.number || '--',
+          incomingName: benchPlayer.name || '---',
+          incomingNumber: benchPlayer.number || '--',
+          orderIndex: lineupIndex + 1,
+          position: 'PH'
+        });
+
+        const isBattingTeam = (action.team === 'away' && state.isTop) || (action.team === 'home' && !state.isTop);
+        const updatedBaseRunners = isBattingTeam && state.baseRunners
+          ? state.baseRunners.map(id => (id === lineupPlayer.id ? benchPlayer.id : id)) as [string | null, string | null, string | null]
+          : state.baseRunners;
+
+        return {
+          ...state,
+          baseRunners: updatedBaseRunners,
+          playByPlay: hasGameActivity(state) ? [...(state.playByPlay || []), subRecord] : state.playByPlay,
+          [tKey]: { ...state[tKey], lineup: newLineup, bench: newBench }
+        };
+      }
+
+      // Same-list swap (lineup <-> lineup or bench <-> bench)
+      const targetArr = [...state[tKey][list1]];
+      if (!targetArr[index1] || !targetArr[index2]) return state;
+      const temp = targetArr[index1];
+      targetArr[index1] = targetArr[index2];
+      targetArr[index2] = temp;
+
+      return {
+        ...state,
+        [tKey]: { ...state[tKey], [list1]: targetArr }
+      };
+    }
+
+    case 'SWAP_POSITIONS': {
+      const tKey = action.team === 'home' ? 'homeTeam' : 'awayTeam';
+      const { list1, index1, list2, index2 } = action;
+      if (list1 === list2 && index1 === index2) return state;
+
+      const newLineup = [...state[tKey].lineup];
+      const newBench = [...state[tKey].bench];
+      const arr1 = list1 === 'lineup' ? newLineup : newBench;
+      const arr2 = list2 === 'lineup' ? newLineup : newBench;
+      if (!arr1[index1] || !arr2[index2]) return state;
+
+      const pos1 = arr1[index1].position;
+      const pos2 = arr2[index2].position;
+      arr1[index1] = { ...arr1[index1], position: pos2 };
+      arr2[index2] = { ...arr2[index2], position: pos1 };
 
       return {
         ...state,
@@ -2082,12 +3474,21 @@ function baseReducer(state: GameState, action: ActionType): GameState {
         displayMode: !state.isAdjustmentMode ? 'broadcast' : state.displayMode
       };
       
-    case 'FULL_RESET':
-      return JSON.parse(JSON.stringify(INITIAL_STATE));
+    case 'FULL_RESET': {
+      const resetBase: GameState = JSON.parse(JSON.stringify(INITIAL_STATE));
+      return deduplicateGameStatePlayers({
+        ...resetBase,
+        awayTeam: cloneTeamWithFreshIds(INITIAL_STATE.awayTeam),
+        homeTeam: cloneTeamWithFreshIds(INITIAL_STATE.homeTeam),
+      });
+    }
       
+    case 'APPLY_SCORESHEET_SNAPSHOT':
+      return deduplicateGameStatePlayers(applyScoresheetSnapshot(state, action.snapshot));
+
     case 'REPLACE_STATE':
       if (action.state) {
-        return {
+        return deduplicateGameStatePlayers({
           ...INITIAL_STATE,
           ...action.state,
           playByPlay: action.state.playByPlay ?? state.playByPlay ?? [],
@@ -2109,7 +3510,7 @@ function baseReducer(state: GameState, action: ActionType): GameState {
             ...INITIAL_STATE.meta,
             ...(action.state.meta || {})
           }
-        };
+        });
       }
       return state;
 

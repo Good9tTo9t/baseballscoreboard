@@ -3,11 +3,13 @@ import {
   X, Save, FileText, Download, Upload, Printer, Copy, Check, 
   Edit2, Trash2, Plus, Minus, Calendar, Trophy, ChevronRight, ChevronLeft,
   Share2, RotateCcw, History, User, ListOrdered, Sparkles, CheckCircle2,
-  Search, CornerDownLeft, FileSpreadsheet, AlertTriangle, Layers, Filter
+  Search, CornerDownLeft, FileSpreadsheet, AlertTriangle, Layers, Filter, ArrowRightLeft
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { GameState, Team, Player, SavedGameRecord, PlateAppearanceRecord } from '../types';
 import { getPitcherCount } from '../reducer';
+import { formatRunnerMovement } from './RunnerResolutionModal';
+import { computeBatterDisplayStats } from '../utils/playerStats';
 
 interface GameRecordModalProps {
   isOpen: boolean;
@@ -241,77 +243,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
   };
 
   // Compute player batting stats
-  const getPlayerBattingStats = (p: Player) => {
-    const atBats = p.atBats || [];
-    let hits = p.hits ?? 0;
-    let walks = p.walks ?? 0;
-    let strikeouts = p.strikeouts ?? 0;
-    let runs = p.runs ?? 0;
-    let rbi = p.rbi ?? 0;
-
-    const isWalk = (ab: string) => 
-      ab.includes('四壞') || ab.includes('四球') || ab.includes('觸身') || ab.includes('敬遠') || 
-      ab.includes('保送') || ab.includes('BB') || ab.includes('HBP') || ab.includes('IBB');
-
-    const isHit = (ab: string) => 
-      ab.includes('安') || ab.includes('全壘打') || ab.includes('場內全') || 
-      ab.includes('HR') || ab.includes('1B') || ab.includes('2B') || ab.includes('3B');
-
-    const isSO = (ab: string) => 
-      ab.includes('三振') || ab.includes('K') || ab.includes('SO') || ab.includes('ꓘ') || ab.includes('不死');
-
-    const isNonAb = (ab: string) => 
-      isWalk(ab) ||
-      ab.includes('犧') || ab.includes('SAC') || ab.includes('SF') || 
-      ab.includes('妨礙打擊') || ab.includes('CI') || ab.includes('代打') || ab.includes('代跑') || 
-      ab.includes('未登場') || ab === '-';
-
-    // If explicit stats not provided, calculate from atBats history
-    if (p.hits === undefined && atBats.length > 0) {
-      hits = atBats.filter(isHit).length;
-      walks = atBats.filter(isWalk).length;
-      strikeouts = atBats.filter(isSO).length;
-    }
-
-    if (rbi === 0 && atBats.length > 0) {
-      let calcRbi = 0;
-      atBats.forEach(ab => {
-        const m = ab.match(/[\(（]\s*(\d+)\s*[\)）]/);
-        if (m) {
-          calcRbi += parseInt(m[1], 10);
-        } else if (ab.includes('全壘打') || ab.includes('HR')) {
-          calcRbi += 1;
-        }
-      });
-      if (calcRbi > 0) rbi = calcRbi;
-    }
-
-    if (runs === 0 && atBats.length > 0) {
-      let calcRuns = 0;
-      atBats.forEach(ab => {
-        if (ab.includes('全壘打') || ab.includes('HR')) {
-          calcRuns += 1;
-        }
-      });
-      if (calcRuns > 0) runs = calcRuns;
-    }
-
-    const nonAb = atBats.filter(isNonAb).length;
-    const abCount = Math.max(hits, atBats.length - nonAb);
-    const avg = abCount > 0 ? (hits / abCount).toFixed(3).replace(/^0\./, '.') : '.000';
-
-    return {
-      pa: atBats.length,
-      ab: abCount,
-      h: hits,
-      r: runs,
-      rbi: rbi,
-      bb: walks,
-      so: strikeouts,
-      avg: p.avg || avg,
-      atBats
-    };
-  };
+  const getPlayerBattingStats = (p: Player) => computeBatterDisplayStats(p);
 
   // Team totals
   const getTeamTotals = (team: Team) => {
@@ -358,6 +290,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
       type: 'REPLACE_STATE',
       state: {
         ...state,
+        pitcher: state.isTop ? editingHomeTeam.pitcher : editingAwayTeam.pitcher,
         awayTeam: editingAwayTeam,
         homeTeam: editingHomeTeam
       }
@@ -465,7 +398,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
         if (pId) {
           const playerPbpIndices: number[] = [];
           currentPbp.forEach((rec, idx) => {
-            if (rec.batterId === pId || (rec.batterName === targetPlayer.name && rec.battingTeam === (isAway ? 'away' : 'home'))) {
+            if (rec.recordType !== 'sub' && (rec.batterId === pId || (rec.batterName === targetPlayer.name && rec.battingTeam === (isAway ? 'away' : 'home')))) {
               playerPbpIndices.push(idx);
             }
           });
@@ -485,12 +418,14 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
             }
           } else if (abIndex === 'new' && !isClear) {
             const oppTeam = isAway ? state.homeTeam : state.awayTeam;
+            const currentPaOnly = currentPbp.filter(p => p.recordType !== 'sub');
             const newRecord: PlateAppearanceRecord = {
               id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+              recordType: 'pa',
               inning: state.inning,
               isTop: isAway,
-              paNumber: currentPbp.length + 1,
-              paInningNumber: currentPbp.filter(p => p.inning === state.inning && p.isTop === isAway).length + 1,
+              paNumber: currentPaOnly.length + 1,
+              paInningNumber: currentPaOnly.filter(p => p.inning === state.inning && p.isTop === isAway).length + 1,
               battingTeam: isAway ? 'away' : 'home',
               battingTeamName: targetTeam.name,
               pitchingTeam: isAway ? 'home' : 'away',
@@ -631,7 +566,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
         if (pId) {
           const playerPbpIndices: number[] = [];
           currentPbp.forEach((rec, idx) => {
-            if (rec.batterId === pId || (rec.batterName === targetPlayer.name && rec.battingTeam === (isAway ? 'away' : 'home'))) {
+            if (rec.recordType !== 'sub' && (rec.batterId === pId || (rec.batterName === targetPlayer.name && rec.battingTeam === (isAway ? 'away' : 'home')))) {
               playerPbpIndices.push(idx);
             }
           });
@@ -716,13 +651,13 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
     text += `【${state.awayTeam.name} 投手成績】\n`;
     (state.awayTeam.pitcherHistory || []).forEach((hp) => {
       const bf = (typeof hp.battersFaced === 'number' && hp.battersFaced > 0) ? hp.battersFaced : state.homeTeam.lineup.reduce((acc, p) => acc + (p.atBats?.length || 0), 0);
-      text += `[退場] #${hp.number || '--'} ${hp.name || '---'} | 打者: ${bf} | 局數: ${hp.inningsPitched || '0.0'} | 球數: ${getPitcherCount(hp)} | 三振: ${hp.strikeouts || 0}\n`;
+      text += `#${hp.number || '--'} ${hp.name || '---'} | 打者: ${bf} | 局數: ${hp.inningsPitched || '0.0'} | 球數: ${getPitcherCount(hp)} | 三振: ${hp.strikeouts || 0} | 失分: ${hp.runsAllowed || 0} | 責失: ${hp.earnedRuns || 0}\n`;
     });
     const ap = state.awayTeam.pitcher;
     const apPrevBf = (state.awayTeam.pitcherHistory || []).reduce((acc, p) => acc + (p.battersFaced || 0), 0);
     const apCalcBf = Math.max(0, state.homeTeam.lineup.reduce((acc, p) => acc + (p.atBats?.length || 0), 0) - apPrevBf) + (!state.isTop ? 1 : 0);
     const apBf = (typeof ap.battersFaced === 'number' && ap.battersFaced > 0) ? ap.battersFaced : apCalcBf;
-    text += `[在場] #${ap.number || '--'} ${ap.name || '---'} | 打者: ${apBf} | 局數: ${ap.inningsPitched || '0.0'} | 球數: ${getPitcherCount(ap)} | 三振: ${ap.strikeouts || 0}\n\n`;
+    text += `#${ap.number || '--'} ${ap.name || '---'} | 打者: ${apBf} | 局數: ${ap.inningsPitched || '0.0'} | 球數: ${getPitcherCount(ap)} | 三振: ${ap.strikeouts || 0} | 失分: ${ap.runsAllowed || 0} | 責失: ${ap.earnedRuns || 0}\n\n`;
 
     // Home Batting
     text += `【${state.homeTeam.name} 打擊成績】\n`;
@@ -754,13 +689,13 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
     text += `【${state.homeTeam.name} 投手成績】\n`;
     (state.homeTeam.pitcherHistory || []).forEach((hp) => {
       const bf = (typeof hp.battersFaced === 'number' && hp.battersFaced > 0) ? hp.battersFaced : state.awayTeam.lineup.reduce((acc, p) => acc + (p.atBats?.length || 0), 0);
-      text += `[退場] #${hp.number || '--'} ${hp.name || '---'} | 打者: ${bf} | 局數: ${hp.inningsPitched || '0.0'} | 球數: ${getPitcherCount(hp)} | 三振: ${hp.strikeouts || 0}\n`;
+      text += `#${hp.number || '--'} ${hp.name || '---'} | 打者: ${bf} | 局數: ${hp.inningsPitched || '0.0'} | 球數: ${getPitcherCount(hp)} | 三振: ${hp.strikeouts || 0} | 失分: ${hp.runsAllowed || 0} | 責失: ${hp.earnedRuns || 0}\n`;
     });
     const hp = state.homeTeam.pitcher;
     const hpPrevBf = (state.homeTeam.pitcherHistory || []).reduce((acc, p) => acc + (p.battersFaced || 0), 0);
     const hpCalcBf = Math.max(0, state.awayTeam.lineup.reduce((acc, p) => acc + (p.atBats?.length || 0), 0) - hpPrevBf) + (state.isTop ? 1 : 0);
     const hpBf = (typeof hp.battersFaced === 'number' && hp.battersFaced > 0) ? hp.battersFaced : hpCalcBf;
-    text += `[在場] #${hp.number || '--'} ${hp.name || '---'} | 打者: ${hpBf} | 局數: ${hp.inningsPitched || '0.0'} | 球數: ${getPitcherCount(hp)} | 三振: ${hp.strikeouts || 0}\n`;
+    text += `#${hp.number || '--'} ${hp.name || '---'} | 打者: ${hpBf} | 局數: ${hp.inningsPitched || '0.0'} | 球數: ${getPitcherCount(hp)} | 三振: ${hp.strikeouts || 0} | 失分: ${hp.runsAllowed || 0} | 責失: ${hp.earnedRuns || 0}\n`;
     text += `========================================================\n`;
 
     return text;
@@ -1029,6 +964,35 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
           p.bases[2] ? '三壘' : null
         ].filter(Boolean);
         const baseText = baseStatus.length === 0 ? '無人在壘' : baseStatus.length === 3 ? '滿壘' : baseStatus.join('、') + '有人';
+
+        if (p.recordType === 'sub' && p.subDetail) {
+          const sd = p.subDetail;
+          const subLabel = sd.subType === 'pitcher_change' ? '換投' : sd.subType === 'pinch_hit' ? '代打/替換' : '球員調度';
+          pbpAoa.push([
+            '球員異動',
+            `${p.inning}局`,
+            p.isTop ? '上半局 (▲)' : '下半局 (▼)',
+            sd.teamName,
+            '-',
+            sd.orderIndex ? `第 ${sd.orderIndex} 棒` : '-',
+            sd.incomingName,
+            `#${sd.incomingNumber}`,
+            sd.subType === 'pitcher_change' ? sd.outgoingName : p.pitcherName,
+            sd.subType === 'pitcher_change' ? `#${sd.outgoingNumber}` : `#${p.pitcherNumber}`,
+            `${p.outs} 出局`,
+            baseText,
+            `${p.balls}B - ${p.strikes}S`,
+            subLabel,
+            p.result,
+            0,
+            0,
+            p.awayScore,
+            p.homeScore,
+            p.timestamp ? new Date(p.timestamp).toLocaleTimeString() : '-'
+          ]);
+          return;
+        }
+
         const inPaEvents = p.eventsDuringPa && p.eventsDuringPa.length > 0 ? p.eventsDuringPa.join(', ') : '無';
 
         pbpAoa.push([
@@ -1752,7 +1716,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
 
                           rows.push(
                             <tr 
-                              key={p.id || idx} 
+                              key={`${p.id || 'p'}-${idx}`} 
                               className={`border-b border-slate-800/60 font-mono text-center hover:bg-slate-800/40 transition-colors ${
                                 isCurrentBatter ? 'bg-blue-950/40 border-l-2 border-l-blue-400' : isSub ? 'bg-amber-950/20' : ''
                               }`}
@@ -1886,7 +1850,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                         {(currentDisplayTeam.pitcherHistory || []).map((hp, hIdx) => {
                           const bf = (typeof hp.battersFaced === 'number' && hp.battersFaced > 0) ? hp.battersFaced : otherTeam.lineup.reduce((acc, p) => acc + (p.atBats?.length || 0), 0);
                           return (
-                            <tr key={hp.id || `h-${hIdx}`} className="border-b border-slate-800/40 hover:bg-slate-800/20 text-slate-300 bg-slate-900/30">
+                            <tr key={`${hp.id || 'hp'}-${hIdx}`} className="border-b border-slate-800/40 hover:bg-slate-800/20 text-slate-300 bg-slate-900/30">
                               <td className="py-2.5 px-3 text-left font-sans text-slate-200 font-bold flex items-center gap-2">
                                 <span>{hp.name || '---'}</span>
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">P</span>
@@ -1968,13 +1932,18 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                       <ListOrdered size={18} className="text-teal-400" />
                       <span>{language === 'zh' ? '逐打席詳細紀錄表 (Play-by-Play)' : 'Play-by-Play Game Log'}</span>
                       <span className="text-xs font-mono font-normal text-teal-300 bg-teal-950/60 border border-teal-500/40 px-2 py-0.5 rounded-full">
-                        共 {effectivePlayByPlay.length} 打席
+                        共 {effectivePlayByPlay.filter(p => p.recordType !== 'sub').length} 打席
+                        {effectivePlayByPlay.some(p => p.recordType === 'sub') && (
+                          <span className="text-amber-300 ml-1">
+                            • {effectivePlayByPlay.filter(p => p.recordType === 'sub').length} 更換
+                          </span>
+                        )}
                       </span>
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
                       {language === 'zh' 
-                        ? '詳細記載每打席當下出局數、幾壘有人、結束時球數 (B-S)、暴投/捕逸事件與打擊結果' 
-                        : 'Detailed log of each PA: outs, runners on base, final count, WP/PB incidents and result'}
+                        ? '詳細記載每打席當下出局數、幾壘有人、結束時球數 (B-S)、球員更換、暴投/捕逸事件與打擊結果' 
+                        : 'Detailed log of each PA: outs, runners on base, final count, substitutions, WP/PB incidents and result'}
                     </p>
                   </div>
 
@@ -2142,6 +2111,104 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                     <div className="grid grid-cols-1 gap-2.5">
                       {filteredPbp.map((pa, idx) => {
                         const isTop = pa.isTop;
+
+                        // Render distinct compact card for Player Substitution records
+                        if (pa.recordType === 'sub' && pa.subDetail) {
+                          const sd = pa.subDetail;
+                          const subTeamColor = sd.team === 'away' ? state.awayTeam.color : state.homeTeam.color;
+                          const isPitcherSub = sd.subType === 'pitcher_change';
+                          const subBadgeText = isPitcherSub ? '換投' : sd.subType === 'pinch_hit' ? '代打/替換' : '球員調度';
+
+                          return (
+                            <div
+                              key={`${pa.id || 'sub'}-${idx}`}
+                              className={`rounded-2xl p-3 sm:px-4 sm:py-3 border shadow-md transition-all ${
+                                isPitcherSub
+                                  ? 'bg-sky-950/35 border-sky-700/50 hover:border-sky-500/70'
+                                  : 'bg-amber-950/30 border-amber-700/50 hover:border-amber-500/70'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className={`px-2 py-0.5 rounded-lg font-black text-[11px] flex items-center gap-1 border ${
+                                    isPitcherSub
+                                      ? 'bg-sky-500/20 text-sky-300 border-sky-400/40'
+                                      : 'bg-amber-500/20 text-amber-300 border-amber-400/40'
+                                  }`}>
+                                    <ArrowRightLeft size={11} />
+                                    <span>{subBadgeText}</span>
+                                  </span>
+
+                                  <span className={`px-2 py-0.5 rounded-lg font-bold text-[11px] flex items-center gap-1 ${
+                                    isTop ? 'bg-blue-950 text-blue-300 border border-blue-800/60' : 'bg-indigo-950 text-indigo-300 border border-indigo-800/60'
+                                  }`}>
+                                    <span>{isTop ? '▲' : '▼'}</span>
+                                    <span>{pa.inning} 局{isTop ? '上' : '下'}</span>
+                                  </span>
+
+                                  <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-slate-300 border border-slate-700/70 font-bold text-[11px]">
+                                    {pa.outs} 出局
+                                  </span>
+
+                                  <div className="flex items-center gap-1.5 font-bold">
+                                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: subTeamColor }} />
+                                    <span className="text-white">{sd.teamName}</span>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2.5 text-slate-400 font-mono text-[11px]">
+                                  <span className="bg-slate-900 px-2 py-0.5 rounded border border-slate-800 text-slate-300">
+                                    比分 {state.awayTeam.name} {pa.awayScore} - {pa.homeScore} {state.homeTeam.name}
+                                  </span>
+                                  {pa.timestamp && (
+                                    <span className="hidden sm:inline text-slate-500">
+                                      {new Date(pa.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      dispatch({ type: 'DELETE_PLAY_BY_PLAY_RECORD', id: pa.id });
+                                    }}
+                                    className="text-slate-500 hover:text-rose-400 transition-colors p-1 rounded hover:bg-slate-800 cursor-pointer"
+                                    title="刪除此球員更換紀錄"
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+                                {sd.orderIndex && (
+                                  <span className="bg-slate-800 text-slate-200 text-[11px] font-bold px-2 py-0.5 rounded font-mono border border-slate-700">
+                                    第 {sd.orderIndex} 棒 {sd.position ? `(${sd.position})` : ''}
+                                  </span>
+                                )}
+                                {sd.outgoingName ? (
+                                  <>
+                                    <span className="text-slate-400 text-xs">退場</span>
+                                    <span className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-700 text-slate-300 font-bold">
+                                      <span className="font-mono text-slate-400 mr-1">#{sd.outgoingNumber || '--'}</span>
+                                      {sd.outgoingName}
+                                    </span>
+                                    <span className="text-slate-500 font-black">➔</span>
+                                  </>
+                                ) : null}
+                                <span className={`text-xs font-bold ${isPitcherSub ? 'text-sky-300' : 'text-amber-300'}`}>登場</span>
+                                <span className={`px-2.5 py-0.5 rounded-lg border font-black ${
+                                  isPitcherSub
+                                    ? 'bg-sky-900/50 border-sky-500/50 text-sky-100'
+                                    : 'bg-amber-900/50 border-amber-500/50 text-amber-100'
+                                }`}>
+                                  <span className="font-mono opacity-80 mr-1">#{sd.incomingNumber || '--'}</span>
+                                  {sd.incomingName}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        }
+
                         const battingColor = isTop ? state.awayTeam.color : state.homeTeam.color;
                         const pitchingColor = isTop ? state.homeTeam.color : state.awayTeam.color;
 
@@ -2157,18 +2224,20 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                             : [base1 ? '一壘' : null, base2 ? '二壘' : null, base3 ? '三壘' : null].filter(Boolean).join('、') + '有人';
 
                         const hasEvents = Boolean(pa.eventsDuringPa && pa.eventsDuringPa.length > 0);
+                        const hasMovements = Boolean(pa.runnerMovements && pa.runnerMovements.length > 0);
+                        const hasDetails = hasEvents || hasMovements;
                         const isExpanded = Boolean(expandedPaIds[pa.id]);
 
                         return (
                           <div
-                            key={pa.id || idx}
+                            key={`${pa.id || 'pa'}-${idx}`}
                             onClick={() => {
-                              if (hasEvents) {
+                              if (hasDetails) {
                                 setExpandedPaIds(prev => ({ ...prev, [pa.id]: !prev[pa.id] }));
                               }
                             }}
                             className={`bg-slate-950/85 border border-slate-800 rounded-2xl p-3 sm:p-4 shadow-lg transition-all ${
-                              hasEvents 
+                              hasDetails 
                                 ? 'cursor-pointer hover:border-amber-500/40 hover:bg-slate-900/80' 
                                 : 'hover:border-slate-700/90 hover:bg-slate-900/60'
                             }`}
@@ -2347,9 +2416,23 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                                     打席結果
                                   </div>
                                   <div className="flex items-center justify-end">
-                                    <div className="relative inline-flex items-center">
-                                      <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-black border shadow-sm ${getOutcomeBadgeStyle(pa.result)}`}>
-                                        {pa.result}
+                                    <div
+                                      onClick={(e) => {
+                                        if (hasDetails) {
+                                          e.stopPropagation();
+                                          setExpandedPaIds(prev => ({ ...prev, [pa.id]: !prev[pa.id] }));
+                                        }
+                                      }}
+                                      title={hasDetails ? (isExpanded ? '點擊收合詳情' : '點擊展開跑者推進與打席詳情') : undefined}
+                                      className={`relative inline-flex items-center ${hasDetails ? 'cursor-pointer' : ''}`}
+                                    >
+                                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-black border shadow-sm transition-all ${getOutcomeBadgeStyle(pa.result)} ${hasDetails ? 'hover:brightness-125' : ''}`}>
+                                        <span>{pa.result}</span>
+                                        {hasMovements && (
+                                          <span className="text-[9px] opacity-80 font-mono">
+                                            {isExpanded ? '▲' : '▼'}
+                                          </span>
+                                        )}
                                       </span>
                                       {pa.rbi > 0 && (
                                         <span 
@@ -2366,14 +2449,40 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
 
                             </div>
 
-                            {/* In-PA Events Footer (Wild Pitch, Passed Ball, Balk) - Shown only when expanded */}
-                            {hasEvents && isExpanded && (
-                              <div className="mt-2.5 pt-2 border-t border-slate-800/70 flex items-center gap-2 text-xs animate-in fade-in slide-in-from-top-1 duration-150">
-                                <span className="flex items-center gap-1.5 text-amber-300 font-bold text-[11px] bg-amber-950/40 border border-amber-500/30 px-2.5 py-1 rounded-lg">
-                                  <AlertTriangle size={12} className="text-amber-400 shrink-0" />
-                                  <span className="text-amber-400/90 font-bold">打席內事件：</span>
-                                  <span className="text-amber-100">{pa.eventsDuringPa!.join('、')}</span>
-                                </span>
+                            {/* Expanded Details Footer: Runner Movements & In-PA Events */}
+                            {hasDetails && isExpanded && (
+                              <div className="mt-2.5 pt-2 border-t border-slate-800/70 flex flex-col gap-2 text-xs animate-in fade-in slide-in-from-top-1 duration-150">
+                                {hasMovements && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-sky-300 font-bold text-[11px] mr-0.5">
+                                      {language === 'en' ? 'Runners:' : '跑壘推進：'}
+                                    </span>
+                                    {pa.runnerMovements!.map((m, mIdx) => {
+                                      const pillTone = m.toBase === 4
+                                        ? 'bg-emerald-950/60 text-emerald-200 border-emerald-500/40'
+                                        : m.toBase === 'out'
+                                          ? 'bg-rose-950/60 text-rose-200 border-rose-500/40'
+                                          : 'bg-sky-950/60 text-sky-200 border-sky-500/40';
+                                      return (
+                                        <span
+                                          key={mIdx}
+                                          className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[11px] font-bold ${pillTone}`}
+                                        >
+                                          {formatRunnerMovement(m, language)}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                {hasEvents && (
+                                  <div className="flex items-center gap-2">
+                                    <span className="flex items-center gap-1.5 text-amber-300 font-bold text-[11px] bg-amber-950/40 border border-amber-500/30 px-2.5 py-1 rounded-lg">
+                                      <AlertTriangle size={12} className="text-amber-400 shrink-0" />
+                                      <span className="text-amber-400/90 font-bold">打席內事件：</span>
+                                      <span className="text-amber-100">{pa.eventsDuringPa!.join('、')}</span>
+                                    </span>
+                                  </div>
+                                )}
                               </div>
                             )}
 
@@ -2459,7 +2568,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                       <span className="text-[11px] text-slate-400 font-mono">PITCHER</span>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-7 gap-2 text-xs font-mono">
+                    <div className="grid grid-cols-2 sm:grid-cols-8 gap-2 text-xs font-mono">
                       <div>
                         <label className="block text-[10px] text-slate-400 mb-1">姓名</label>
                         <input 
@@ -2484,7 +2593,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                           type="number" 
                           value={currentEditingTeam.pitcher.battersFaced !== undefined ? currentEditingTeam.pitcher.battersFaced : ''} 
                           placeholder="自動"
-                          onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'battersFaced', parseInt(e.target.value, 10) || 0)}
+                          onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'battersFaced', e.target.value === '' ? undefined : (parseInt(e.target.value, 10) || 0))}
                           className="w-full bg-slate-900 border border-slate-700 px-2 py-1.5 rounded text-yellow-400 font-bold"
                         />
                       </div>
@@ -2512,7 +2621,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-slate-400 mb-1">奪三振 (K)</label>
+                        <label className="block text-[10px] text-slate-400 mb-1">奪三振 (SO)</label>
                         <input 
                           type="number" 
                           value={currentEditingTeam.pitcher.strikeouts || 0} 
@@ -2528,6 +2637,86 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                           onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'runsAllowed', parseInt(e.target.value, 10) || 0)}
                           className="w-full bg-slate-900 border border-slate-700 px-2 py-1.5 rounded text-slate-200 font-bold"
                         />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-1">責失 (ER)</label>
+                        <input 
+                          type="number" 
+                          value={currentEditingTeam.pitcher.earnedRuns || 0} 
+                          onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'earnedRuns', parseInt(e.target.value, 10) || 0)}
+                          className="w-full bg-slate-900 border border-slate-700 px-2 py-1.5 rounded text-amber-300 font-bold"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Broadcast Pitcher Card Extended Stats */}
+                    <div className="pt-2 border-t border-slate-800/80">
+                      <div className="text-[10px] font-bold text-cyan-400/90 mb-1.5">轉播字卡數據 (投手數據卡欄位)</div>
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-xs font-mono">
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">出賽 (G)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={currentEditingTeam.pitcher.games ?? ''}
+                            placeholder="0"
+                            onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'games', e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                            className="w-full bg-slate-900 border border-slate-700 px-2 py-1.5 rounded text-white font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">先發 (GS)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={currentEditingTeam.pitcher.gamesStarted ?? ''}
+                            placeholder="0"
+                            onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'gamesStarted', e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                            className="w-full bg-slate-900 border border-slate-700 px-2 py-1.5 rounded text-white font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">勝投 (W)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={currentEditingTeam.pitcher.wins ?? ''}
+                            placeholder="0"
+                            onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'wins', e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                            className="w-full bg-slate-900 border border-slate-700 px-2 py-1.5 rounded text-emerald-300 font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">敗投 (L)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={currentEditingTeam.pitcher.losses ?? ''}
+                            placeholder="0"
+                            onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'losses', e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                            className="w-full bg-slate-900 border border-slate-700 px-2 py-1.5 rounded text-rose-300 font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">防禦率 (ERA)</label>
+                          <input
+                            type="text"
+                            value={currentEditingTeam.pitcher.era ?? ''}
+                            placeholder="0.00"
+                            onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'era', e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 px-2 py-1.5 rounded text-amber-300 font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">WHIP</label>
+                          <input
+                            type="text"
+                            value={currentEditingTeam.pitcher.whip ?? ''}
+                            placeholder="0.00"
+                            onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'pitcher', 0, 'whip', e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 px-2 py-1.5 rounded text-cyan-300 font-bold"
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -2549,7 +2738,7 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                         const stats = getPlayerBattingStats(p);
                         return (
                           <div 
-                            key={p.id || idx} 
+                            key={`${p.id || 'edit'}-${idx}`} 
                             className="bg-slate-900/90 border border-slate-800 p-3 rounded-xl space-y-2.5 hover:border-slate-700 transition-colors"
                           >
                             {/* Row 1: Player Profile & Quick Numbers */}
@@ -2622,17 +2811,83 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                                     className="w-8 bg-transparent text-sky-400 font-bold text-center outline-none" 
                                   />
                                 </div>
-                                <div className="flex items-center gap-1 bg-slate-950 px-2 py-1 rounded border border-slate-800" title="三振 (SO)">
-                                  <span className="text-[10px] text-rose-400">K</span>
-                                  <input 
-                                    type="number" 
-                                    value={p.strikeouts !== undefined ? p.strikeouts : stats.so} 
-                                    onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'lineup', idx, 'strikeouts', parseInt(e.target.value, 10) || 0)}
-                                    className="w-8 bg-transparent text-rose-400 font-bold text-center outline-none" 
+                                  <div className="flex items-center gap-1 bg-slate-950 px-2 py-1 rounded border border-slate-800" title="三振 (SO)">
+                                    <span className="text-[10px] text-rose-400">K</span>
+                                    <input 
+                                      type="number" 
+                                      value={p.strikeouts !== undefined ? p.strikeouts : stats.so} 
+                                      onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'lineup', idx, 'strikeouts', parseInt(e.target.value, 10) || 0)}
+                                      className="w-8 bg-transparent text-rose-400 font-bold text-center outline-none" 
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Broadcast Batter Stats Card Fields (AVG, AB, H, HR, RBI, OPS) */}
+                              <div className="pt-2 border-t border-slate-800/60 grid grid-cols-3 sm:grid-cols-6 gap-2 text-xs font-mono">
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-0.5">AVG</label>
+                                  <input
+                                    type="text"
+                                    value={p.avg ?? ''}
+                                    placeholder={stats.avg}
+                                    onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'lineup', idx, 'avg', e.target.value === '' ? undefined : e.target.value)}
+                                    className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 px-2 py-1 rounded text-cyan-300 font-bold text-center outline-none"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-0.5">AB (打數)</label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={p.ab !== undefined ? p.ab : ''}
+                                    placeholder={String(stats.ab)}
+                                    onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'lineup', idx, 'ab', e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                    className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 px-2 py-1 rounded text-white font-bold text-center outline-none"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-0.5">H (安打)</label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={p.hits !== undefined ? p.hits : stats.h}
+                                    onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'lineup', idx, 'hits', Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                    className="w-full bg-slate-950 border border-slate-800 focus:border-yellow-500 px-2 py-1 rounded text-yellow-400 font-bold text-center outline-none"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-0.5">HR (全壘打)</label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={p.hr !== undefined ? p.hr : ''}
+                                    placeholder={String(stats.hr)}
+                                    onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'lineup', idx, 'hr', e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                    className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 px-2 py-1 rounded text-amber-300 font-bold text-center outline-none"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-0.5">RBI (打點)</label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={p.rbi || 0}
+                                    onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'lineup', idx, 'rbi', Math.max(0, parseInt(e.target.value, 10) || 0))}
+                                    className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 px-2 py-1 rounded text-white font-bold text-center outline-none"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-0.5">OPS</label>
+                                  <input
+                                    type="text"
+                                    value={p.ops ?? ''}
+                                    placeholder={stats.ops}
+                                    onChange={(e) => handleUpdateEditingPlayer(activeTeamTab, 'lineup', idx, 'ops', e.target.value === '' ? undefined : e.target.value)}
+                                    className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 px-2 py-1 rounded text-emerald-300 font-bold text-center outline-none"
                                   />
                                 </div>
                               </div>
-                            </div>
 
                             {/* Row 2: At-Bat Badges (Click to select like position swapping) */}
                             <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5 text-xs">
@@ -2775,9 +3030,9 @@ export const GameRecordModal: React.FC<GameRecordModalProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    {savedRecords.map(rec => (
+                    {savedRecords.map((rec, recIdx) => (
                       <div 
-                        key={rec.id} 
+                        key={`${rec.id || 'rec'}-${recIdx}`} 
                         className="bg-slate-900/90 border border-slate-800 hover:border-slate-700 p-3 sm:p-4 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 transition-colors"
                       >
                         <div className="space-y-1">

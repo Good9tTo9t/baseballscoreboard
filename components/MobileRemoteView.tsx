@@ -19,7 +19,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { ScoreboardControls } from './ScoreboardControls';
-import { ScoreboardControlsV2 } from './ScoreboardControlsV2';
+import { RunnerResolutionModal, needsRunnerPrompt } from './RunnerResolutionModal';
 import { GameClockBadge } from './GameClockBadge';
 
 interface MobileRemoteViewProps {
@@ -32,7 +32,6 @@ interface MobileRemoteViewProps {
   roomCode: string;
   onChangeRoomCode: (newCode: string) => void;
   onReconnect: () => void;
-  useBetaControls: boolean;
   onExitRemoteMode: () => void;
   onOpenRecordModal: () => void;
   onToggleProjectMode: () => void;
@@ -52,7 +51,6 @@ export const MobileRemoteView: React.FC<MobileRemoteViewProps> = ({
   roomCode,
   onChangeRoomCode,
   onReconnect,
-  useBetaControls,
   onExitRemoteMode,
   onOpenRecordModal,
   onToggleProjectMode,
@@ -64,6 +62,7 @@ export const MobileRemoteView: React.FC<MobileRemoteViewProps> = ({
   const [manualCodeInput, setManualCodeInput] = useState(roomCode);
   const [showCodeInput, setShowCodeInput] = useState(false);
   const [isBannerCollapsed, setIsBannerCollapsed] = useState(false);
+  const [pendingRunnerAction, setPendingRunnerAction] = useState<ActionType | null>(null);
 
   const isViewer = myRole === 'viewer';
 
@@ -80,6 +79,11 @@ export const MobileRemoteView: React.FC<MobileRemoteViewProps> = ({
 
   const handleAction = (action: ActionType) => {
     if (isViewer) {
+      return;
+    }
+    if (needsRunnerPrompt(action, state)) {
+      triggerHaptic();
+      setPendingRunnerAction(action);
       return;
     }
     triggerHaptic();
@@ -575,23 +579,26 @@ export const MobileRemoteView: React.FC<MobileRemoteViewProps> = ({
               </div>
             </div>
           )}
-          {useBetaControls ? (
-            <ScoreboardControlsV2
-              state={state}
-              dispatch={handleAction}
-              language={language}
-              onOpenRecordModal={onOpenRecordModal}
-            />
-          ) : (
-            <ScoreboardControls
-              state={state}
-              dispatch={handleAction}
-              language={language}
-              onOpenRecordModal={onOpenRecordModal}
-            />
-          )}
+          <ScoreboardControls
+            state={state}
+            dispatch={handleAction}
+            language={language}
+            onOpenRecordModal={onOpenRecordModal}
+          />
         </div>
       </div>
+
+      <RunnerResolutionModal
+        action={pendingRunnerAction}
+        state={state}
+        language={language}
+        onConfirm={(resolvedAction) => {
+          setPendingRunnerAction(null);
+          triggerHaptic();
+          dispatch(resolvedAction);
+        }}
+        onCancel={() => setPendingRunnerAction(null)}
+      />
     </div>
   );
 };
