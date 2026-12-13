@@ -1814,42 +1814,42 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
               {/* Rows 5-6 Right: Direct On-Base Frame (Blue border, 2x3 buttons) */}
               <div className="w-full h-full border-2 border-blue-500 rounded-lg p-1.5 bg-blue-50/30 grid grid-cols-3 grid-rows-2 gap-1.5 md:col-start-2 md:row-start-5 md:row-span-2">
                 <button
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded min-h-[44px] md:min-h-0 text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
                   onClick={() => handleConfirmWalk('四壞')}
                   title={language === 'en' ? 'Base on Balls (BB)' : language === 'zh' ? '四壞球保送' : '四球'}
                 >
                   {language === 'en' ? 'BB' : language === 'zh' ? '四壞' : '四球'}
                 </button>
                 <button
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded min-h-[44px] md:min-h-0 text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
                   onClick={() => handleConfirmWalk('敬遠')}
                   title={language === 'en' ? 'Intentional Walk (IBB)' : language === 'zh' ? '故意四壞 (敬遠)' : '敬遠'}
                 >
                   {language === 'en' ? 'IBB' : language === 'zh' ? '敬遠' : '敬遠'}
                 </button>
                 <button
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded min-h-[44px] md:min-h-0 text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
                   onClick={() => handleConfirmWalk('觸身')}
                   title={language === 'en' ? 'Hit by Pitch (HBP)' : language === 'zh' ? '觸身球' : '死球'}
                 >
                   {language === 'en' ? 'HBP' : language === 'zh' ? '觸身' : '死球'}
                 </button>
                 <button
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded min-h-[44px] md:min-h-0 text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
                   onClick={() => handleConfirmWalk('失誤')}
                   title={language === 'en' ? 'Reach on Error (E)' : language === 'zh' ? '失誤上壘' : '失策'}
                 >
                   {language === 'en' ? 'E' : language === 'zh' ? '失誤' : '失策'}
                 </button>
                 <button
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded min-h-[44px] md:min-h-0 text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
                   onClick={() => handleConfirmWalk('K+WP')}
                   title={language === 'en' ? 'Wild Pitch D3K' : language === 'zh' ? '暴投不死三振' : '暴投振り逃げ'}
                 >
                   K+WP
                 </button>
                 <button
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded min-h-[44px] md:min-h-0 text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
                   onClick={() => handleConfirmWalk('K+PB')}
                   title={language === 'en' ? 'Passed Ball D3K' : language === 'zh' ? '捕逸不死三振' : '捕逸振り逃げ'}
                 >
@@ -1860,21 +1860,21 @@ export const ScoreboardControls: React.FC<ControlsProps> = ({ state, dispatch, l
               {/* Row 7 Right: Direct Advance Frame (Orange border, 3 buttons) */}
               <div className="w-full h-full min-h-[48px] border-2 border-orange-500 rounded-lg p-1.5 bg-orange-50/30 grid grid-cols-3 gap-1.5 md:col-start-2 md:row-start-7">
                 <button
-                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded min-h-[44px] md:min-h-0 text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
                   onClick={() => dispatch({ type: 'WILD_PITCH', subType: 'WP' })}
                   title={language === 'en' ? 'Wild Pitch (WP)' : language === 'zh' ? '暴投 (Wild Pitch)' : '暴投'}
                 >
                   {language === 'en' ? 'WP' : language === 'zh' ? '暴投' : '暴投'}
                 </button>
                 <button
-                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded min-h-[44px] md:min-h-0 text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
                   onClick={() => dispatch({ type: 'WILD_PITCH', subType: 'PB' })}
                   title={language === 'en' ? 'Passed Ball (PB)' : language === 'zh' ? '捕逸 (Passed Ball)' : '捕逸'}
                 >
                   {language === 'en' ? 'PB' : language === 'zh' ? '捕逸' : '捕逸'}
                 </button>
                 <button
-                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded text-xs sm:text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
+                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded min-h-[44px] md:min-h-0 text-sm shadow-sm transition-transform active:scale-95 flex items-center justify-center px-1"
                   onClick={() => dispatch({ type: 'WILD_PITCH', subType: 'BK' })}
                   title={language === 'en' ? 'Balk (BK)' : language === 'zh' ? '投手犯規 (Balk)' : 'ボーク'}
                 >
